@@ -162,6 +162,7 @@ The gear at the right end of the toolbar opens **Settings**. So does **Settingsâ
 - **Cards:** a Grid | Card list toggle, the same choice as the switch above the cards.
 - **Alerts:** New issues, Only when down, or Off, and **Send a test alert**. See [Alerts](#alerts).
 - **About:** the version, whether the build is Azure only or has the Local tab, and that Lamplighter is made by Chad Holden and released under the MIT License. **Copy version** copies a line such as "Lamplighter 0.1.8 (Windows, Azure only)" to paste into a message when something goes wrong. Windows apps have no app menu with an About item, so this is where Windows shows the version. On a Mac, **Lamplighter â†’ About Lamplighter** shows it too, with the same credit and licence.
+- **Updates:** published builds check GitHub Releases when they start and every six hours. A new version gets a notice at the bottom of the window, and About shows its version, date and notes, with **Install and restart** and **Check now**. Your own build with the Local tab never updates itself. How releases are made, and how updates are checked, is in [RELEASING.md](RELEASING.md).
 
 ## Looks: Mac and Windows, light and dark
 
@@ -282,4 +283,4 @@ The page can't open arbitrary URLs or run programs. Portal links and site links 
   - live memory while a server is open
   - website grouping (www and redirects)
   - schedules, Ask AI and the activity log
-- Ask AI, auto-update, and signed installers.
+- Ask AI, and code-signed installers.

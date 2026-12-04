@@ -33,7 +33,7 @@ jobs:
             id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
               -f tag_name="$GITHUB_REF_NAME" \
               -f name="Lamplighter ${GITHUB_REF_NAME#v}" \
-              -f body="What's new is in the changelog in the README. Windows: the setup .exe. Mac (Apple silicon): the .dmg." \
+              -f body="What's new is in CHANGELOG.md. Windows: the setup .exe. Mac (Apple silicon): the .dmg." \
               -F draft=true --jq .id)
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"

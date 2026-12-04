@@ -161,7 +161,7 @@ npm run preview    # the interface in a browser, with sample data
 npm run build      # an installer for this system
 ```
 
-The [guide](docs/GUIDE.md#running-it) covers the Windows build, the Mac-only Local tab for SSH servers, and how the code is laid out.
+The [guide](docs/GUIDE.md#running-it) covers the Windows build, the Mac-only Local tab for SSH servers, and how the code is laid out. Making a release is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Support
 

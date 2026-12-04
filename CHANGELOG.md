@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-03)
 
+- **Updates:** Lamplighter checks for a new version when it starts and every six hours after. When there is one, a notice says so, and **Settings → About** shows the version and its notes, with **Install and restart**. Nothing installs until you click it, and an update installs only if its signature matches the key built into Lamplighter. Your own build with the Local tab never updates itself. See [docs/RELEASING.md](docs/RELEASING.md).
 - **Resizable detail panel:** drag the left edge of the panel beside the cards, on the Azure and Local tabs, to make it wider or narrower, or Tab to the edge and use the arrow keys. Double-click the edge (or press Home) to go back to the usual width. Each computer remembers the width.
 - **Alerts:** a desktop alert when a check finds a new problem, on Mac and Windows, saying what the problem is. Clicking it opens Lamplighter on that resource or server. **Settings → Alerts** chooses New issues, Only when down, or Off, and can send a test alert. See [Alerts](docs/GUIDE.md#alerts).
 - **One copy on Windows:** starting Lamplighter again, from the Start menu or a toast, shows the window that's already running instead of opening a second copy with a second tray icon.
 - **Settings look:** Appearance and Alerts are tiles with an icon each, and Cards is a toggle. They're still radio buttons, so the arrow keys move between them.
 - **Scroll bars on Windows:** slim and rounded instead of Windows' grey bars with arrows.
 - **About and licence:** Settings, and About Lamplighter on a Mac, say Lamplighter is made by Chad Holden and released under the MIT License. The licence's text is in [LICENSE](LICENSE).
-- **Downloads:** on the GitHub Releases page instead of in a `releases` folder in the repository.
+- **Downloads:** on the GitHub Releases page instead of in a `releases` folder in the repository, built by GitHub Actions. The Mac build is now a `.dmg`.
 - **README:** a new look, with screenshots. The full guide is now in [docs/GUIDE.md](docs/GUIDE.md), and this changelog has its own file.
 
 ## 0.1.9 (2026-12-02)

@@ -1,6 +1,6 @@
 [package]
 name = "lamplighter"
-version = "0.1.9"
+version = "0.2.0"
 description = "Health checks for Azure resources and SSH servers"
 license = "MIT"
 edition = "2021"
