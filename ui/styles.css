@@ -301,7 +301,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 }
 .side-footer .ok { color: var(--green-text); }
 .side-footer .bad { color: var(--red-text); }
-.side-footer strong { display: block; font-weight: 400; color: var(--text-strong); }
+.side-footer strong { display: block; font-weight: 400; color: var(--text-strong); overflow-wrap: anywhere; }
 .side-footer .account-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .side-footer .notes { display: block; margin-top: 4px; color: var(--orange-text); }
 

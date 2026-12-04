@@ -1,0 +1,2 @@
+# The scripts are sent to Linux servers as they are: bash fails on CRLF, whatever the checkout.
+*.sh text eol=lf

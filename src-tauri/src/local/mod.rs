@@ -1,12 +1,14 @@
-//! The Local tab: your own SSH servers from ~/.ssh/hosts.conf, checked and maintained over SSH
-//! with your own keys. Only compiled into builds made with `--features local`, so a colleague's
-//! build has no SSH code at all.
+//! The Local tab: your own SSH servers from ~/.ssh/hosts.conf (%USERPROFILE%\.ssh\hosts.conf on
+//! Windows), checked and maintained over SSH with your own keys, on a Mac or on Windows. Only
+//! compiled into builds made with `--features local`, and only shown when hosts.conf exists.
 
 mod actions;
 mod activity;
 pub mod hosts;
+mod platform;
 mod probe;
 mod ssh;
+mod terminal;
 mod upcheck;
 
 use std::collections::HashSet;
@@ -21,7 +23,9 @@ use tokio::sync::Mutex;
 use crate::error::{AppError, ErrorKind};
 use actions::Action;
 use hosts::Server;
+use platform::Os;
 use probe::Health;
+use terminal::Terminal;
 
 /// Servers with an action running, so two can't overlap on one server.
 #[derive(Default)]
@@ -45,6 +49,42 @@ fn known_server(alias: &str) -> Result<Server, AppError> {
         .into_iter()
         .find(|s| s.alias == alias)
         .ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "local: alias isn't in hosts.conf"))
+}
+
+/// ssh itself: /usr/bin/ssh on a Mac, Windows' OpenSSH Client on Windows.
+fn require_ssh() -> Result<(), AppError> {
+    let path = platform::ssh_path();
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(AppError::new(ErrorKind::SshMissing, format!("no ssh at {}", path.display())))
+    }
+}
+
+fn log_dir(app: &AppHandle) -> Result<std::path::PathBuf, AppError> {
+    platform::log_dir(app).ok_or_else(|| AppError::new(ErrorKind::Unexpected, "no log folder"))
+}
+
+/// What the window needs to know about this computer for the Local tab.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalInfo {
+    /// Without hosts.conf, the Local tab stays hidden.
+    hosts_found: bool,
+    hosts_file: &'static str,
+    file_manager: &'static str,
+    /// The terminals SSH can open, the default first.
+    terminals: Vec<terminal::Choice>,
+}
+
+#[tauri::command]
+pub async fn local_info() -> LocalInfo {
+    LocalInfo {
+        hosts_found: hosts::exists(),
+        hosts_file: platform::hosts_display(Os::CURRENT),
+        file_manager: platform::file_manager(Os::CURRENT),
+        terminals: terminal::choices(),
+    }
 }
 
 #[tauri::command]
@@ -94,10 +134,11 @@ async fn wpcli_latest(cache: &WpCliLatest) -> Option<String> {
 #[tauri::command]
 pub async fn local_check(alias: String, wp: State<'_, WordPressLatest>, cli: State<'_, WpCliLatest>) -> Result<Health, AppError> {
     let server = known_server(&alias)?;
+    require_ssh()?;
     let out = ssh::capture(&server.alias, probe::SCRIPT, Duration::from_secs(90))
         .await
         .map_err(|e| AppError::new(ErrorKind::Unexpected, format!("couldn't start ssh: {e}")))?;
-    let mut health = probe::parse(&out.stdout, &out.stderr, out.timed_out, Utc::now());
+    let mut health = probe::parse_for(&server.alias, &server.host_name, &out.stdout, &out.stderr, out.timed_out, Utc::now());
     if health.error.is_none() {
         let domains = probe::domains(&health);
         let (checks, latest, cli_latest) = tokio::join!(upcheck::check_all(domains), wordpress_latest(&wp), wpcli_latest(&cli));
@@ -148,12 +189,14 @@ pub struct ActionResult {
 }
 
 /// Runs a maintenance action, streaming its output to the window as `local-output` events, then
-/// saves the output and the result to ~/Library/Logs/Lamplighter (shared with Lamplighter for Mac).
+/// saves the output and the result to the log folder (on a Mac, shared with Lamplighter for Mac).
 /// The window asks for confirmation first, with the same wording as Lamplighter for Mac.
 #[tauri::command]
 pub async fn local_action(app: AppHandle, alias: String, action: String, running: State<'_, Running>) -> Result<ActionResult, AppError> {
     let action = Action::parse(&action).ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "local_action: unknown action"))?;
     let server = known_server(&alias)?;
+    require_ssh()?;
+    let logs = platform::log_dir(&app);
     if !running.0.lock().await.insert(server.alias.clone()) {
         return Err(AppError::new(ErrorKind::Busy, format!("{} already has an action running", server.alias)));
     }
@@ -172,7 +215,10 @@ pub async fn local_action(app: AppHandle, alias: String, action: String, running
     let rebooting = || log.lock().map(|l| l.contains("Rebooting")).unwrap_or(false);
 
     let (ok, reason) = match result {
-        Err(e) => (false, format!("Couldn't start ssh: {e}")),
+        Err(e) => {
+            eprintln!("[lamplighter] couldn't start ssh for {}: {e}", server.alias);
+            (false, "Couldn't start ssh".to_string())
+        }
         Ok((_, true)) => (false, "Timed out".to_string()),
         // The connection often drops as the server goes down, so 255 counts once it said so.
         Ok((Some(0 | 255), false)) if action == Action::Reboot && rebooting() => wait_for_reboot(&server.alias, started, &emit).await,
@@ -188,7 +234,9 @@ pub async fn local_action(app: AppHandle, alias: String, action: String, running
     };
     let status = activity::status_text(action, ok, &reason);
     let alias_for_log = server.alias.clone();
-    let _ = tokio::task::spawn_blocking(move || activity::record(&alias_for_log, action, started_at, &text, &status)).await;
+    if let Some(dir) = logs {
+        let _ = tokio::task::spawn_blocking(move || activity::record(&dir, &alias_for_log, action, started_at, &text, &status)).await;
+    }
     running.0.lock().await.remove(&server.alias);
     eprintln!("[lamplighter] {} on {}: {}", action.name(), server.alias, outcome.summary);
     Ok(outcome)
@@ -212,52 +260,45 @@ async fn wait_for_reboot(alias: &str, started: Instant, emit: &impl Fn(String)) 
     (false, "Didn't come back within 10 minutes".into())
 }
 
-/// A server's last few runs from ~/Library/Logs/Lamplighter, either app's, newest first.
+/// A server's last few runs from the log folder (on a Mac, either app's), newest first.
 #[tauri::command]
-pub async fn local_activity(alias: String) -> Result<Vec<activity::Entry>, AppError> {
+pub async fn local_activity(app: AppHandle, alias: String) -> Result<Vec<activity::Entry>, AppError> {
     let server = known_server(&alias)?;
-    Ok(tokio::task::spawn_blocking(move || activity::recent(&server.alias, 6)).await.unwrap_or_default())
+    let dir = log_dir(&app)?;
+    Ok(tokio::task::spawn_blocking(move || activity::recent(&dir, &server.alias, 6)).await.unwrap_or_default())
 }
 
-/// Opens one run's saved output in the Mac's default app for logs. Only file names this app
-/// writes are accepted, and only inside the log folder.
+/// Opens one run's saved output in the default app for logs. Only file names this app writes
+/// are accepted, and only inside the log folder.
 #[tauri::command]
 pub fn local_open_log(app: AppHandle, file: String) -> Result<(), AppError> {
     if !activity::valid_file(&file) {
         return Err(AppError::new(ErrorKind::InvalidRequest, "local_open_log: not a run log"));
     }
-    let path = activity::dir().map(|d| d.join(&file)).filter(|p| p.is_file()).ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "local_open_log: no such log"))?;
+    let path = Some(log_dir(&app)?.join(&file)).filter(|p| p.is_file()).ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "local_open_log: no such log"))?;
     app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| AppError::new(ErrorKind::Unexpected, e))
 }
 
-/// Shows the log folder in Finder.
+/// Shows the log folder in Finder or File Explorer.
 #[tauri::command]
 pub fn local_show_logs(app: AppHandle) -> Result<(), AppError> {
-    let dir = activity::dir().ok_or_else(|| AppError::new(ErrorKind::Unexpected, "no home folder"))?;
+    let dir = log_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| AppError::new(ErrorKind::Unexpected, e))?;
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| AppError::new(ErrorKind::Unexpected, e))
 }
 
-/// Opens a new Ghostty tab running `s <alias>` (Lamplighter for Mac's connect, auto-reconnect included).
+/// Opens `ssh <alias>` in the terminal chosen in Settings (`terminal`, an id from `local_info`),
+/// or the default one when that isn't installed any more.
 #[tauri::command]
-pub async fn local_connect(alias: String) -> Result<(), AppError> {
+pub async fn local_connect(alias: String, terminal: Option<String>) -> Result<(), AppError> {
     let server = known_server(&alias)?;
-    if !cfg!(target_os = "macos") {
-        return Err(AppError::new(ErrorKind::InvalidRequest, "local_connect: Ghostty connect is Mac only"));
+    let wanted = match terminal.as_deref() {
+        Some(id) => Some(Terminal::parse(id).ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "local_connect: unknown terminal"))?),
+        None => None,
+    };
+    let chosen = terminal::pick(wanted).ok_or_else(|| AppError::new(ErrorKind::TerminalBlocked, "no terminal"))?;
+    if Os::CURRENT == Os::Windows {
+        require_ssh()?;
     }
-    // The alias passed `valid_alias`, so it has no quotes, backslashes or spaces to escape.
-    let script = format!(
-        "tell application \"Ghostty\"\n  activate\n  set cfg to new surface configuration\n  set initial input of cfg to \"s {}\\n\"\n  if (count of windows) > 0 then\n    new tab in front window with configuration cfg\n  else\n    new window with configuration cfg\n  end if\nend tell",
-        server.alias
-    );
-    let out = tokio::process::Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .output()
-        .await
-        .map_err(|e| AppError::new(ErrorKind::Unexpected, e))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(AppError::new(ErrorKind::GhosttyBlocked, String::from_utf8_lossy(&out.stderr)))
-    }
+    terminal::open(chosen, &server.alias).await
 }

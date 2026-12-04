@@ -1,12 +1,13 @@
-//! What ran on each server and how it went, kept in ~/Library/Logs/Lamplighter: the same folder
-//! and format as Lamplighter for Mac, so either app's runs show up in both. Each run's full output
-//! goes in its own file, and actions.log gets one tab-separated line per run:
+//! What ran on each server and how it went, kept in the log folder (`platform::log_dir`). On a
+//! Mac that's ~/Library/Logs/Lamplighter: the same folder and format as Lamplighter for Mac, so
+//! either app's runs show up in both. Each run's full output goes in its own file, and actions.log
+//! gets one tab-separated line per run:
 //! `2026-12-01T03:22:18Z <tab> alias <tab> Install Updates <tab> Install Updates finished`.
 //!
-//! Only on this Mac. Nothing here is sent anywhere.
+//! Only on this computer. Nothing here is sent anywhere.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -17,16 +18,11 @@ use super::hosts;
 /// At most this much of one run's output is kept (the end of it).
 const MAX_LOG: usize = 300_000;
 
-pub fn dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Logs/Lamplighter"))
-}
-
 fn stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// "2026-12-01T03-22-18Z-mdxone-update.log" (colons can't go in Finder names).
+/// "2026-12-01T03-22-18Z-mdxone-update.log" (colons can't go in Finder or Windows file names).
 fn file_name(stamp: &str, alias: &str, action: Action) -> String {
     format!("{}-{alias}-{}.log", stamp.replace(':', "-"), action.mac_name())
 }
@@ -61,9 +57,8 @@ pub fn status_text(action: Action, ok: bool, reason: &str) -> String {
 }
 
 /// Saves one finished run. Failing to write a log never fails the run itself.
-pub fn record(alias: &str, action: Action, started: DateTime<Utc>, log: &str, status: &str) {
-    let Some(dir) = dir() else { return };
-    if !hosts::valid_alias(alias) || std::fs::create_dir_all(&dir).is_err() {
+pub fn record(dir: &Path, alias: &str, action: Action, started: DateTime<Utc>, log: &str, status: &str) {
+    if !hosts::valid_alias(alias) || std::fs::create_dir_all(dir).is_err() {
         return;
     }
     let stamp = stamp(started);
@@ -107,8 +102,7 @@ pub fn parse_recent(text: &str, alias: &str, limit: usize, exists: impl Fn(&str)
         .collect()
 }
 
-pub fn recent(alias: &str, limit: usize) -> Vec<Entry> {
-    let Some(dir) = dir() else { return Vec::new() };
+pub fn recent(dir: &Path, alias: &str, limit: usize) -> Vec<Entry> {
     let Ok(text) = std::fs::read_to_string(dir.join("actions.log")) else { return Vec::new() };
     parse_recent(&text, alias, limit, |name| dir.join(name).is_file())
 }
@@ -135,6 +129,25 @@ mod tests {
         assert_eq!(status_text(Action::Update, true, ""), "Install Updates finished");
         assert_eq!(status_text(Action::Reboot, true, ""), "Restarted");
         assert_eq!(status_text(Action::RestartPhp, false, "Timed out"), "Restart PHP-FPM failed: timed out");
+    }
+
+    #[test]
+    fn a_saved_run_shows_in_recent_activity() {
+        let dir = std::env::temp_dir().join(format!("lamplighter-test-{}", uuid::Uuid::new_v4().simple()));
+        let at = Utc.with_ymd_and_hms(2026, 12, 3, 14, 5, 0).unwrap();
+        record(&dir, "web-01", Action::RestartPhp, at, "Restarting php8.3-fpm.service…\n", "Restart PHP-FPM finished");
+        record(&dir, "web-01", Action::Update, at, "x\ty", "Install Updates failed:\tbad\nline");
+        record(&dir, "-oProxyCommand=x", Action::Update, at, "", "Install Updates finished");
+        let entries = recent(&dir, "web-01", 6);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0].status, "Install Updates failed: bad line");
+        assert!(!entries[0].ok);
+        assert_eq!(entries[1].file.as_deref(), Some("2026-12-03T14-05-00Z-web-01-restartPHP.log"));
+        assert!(entries[1].ok);
+        assert_eq!(names.len(), 3, "two runs and actions.log, nothing for a bad name: {names:?}");
     }
 
     #[test]

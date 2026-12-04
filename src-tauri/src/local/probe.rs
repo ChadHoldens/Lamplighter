@@ -357,6 +357,17 @@ fn friendly_error(stderr: &str) -> String {
     if s.contains("Host key verification failed") || s.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         return "Fingerprint not trusted yet".into();
     }
+    // A setting another ssh has and this one doesn't, such as the Mac's UseKeychain on Windows.
+    if s.contains("Bad configuration option") || s.contains("bad configuration options") {
+        return "SSH config has an option this ssh doesn't know".into();
+    }
+    if s.contains("Bad owner or permissions") {
+        return "SSH config file is open to other users".into();
+    }
+    // Windows' OpenSSH says "Bad permissions" as well as the warning both systems print.
+    if s.contains("UNPROTECTED PRIVATE KEY FILE") || s.contains("Bad permissions") {
+        return "Key file is open to other users".into();
+    }
     if s.contains("Permission denied") {
         return "Login refused (key not accepted)".into();
     }
@@ -378,6 +389,27 @@ fn friendly_error(stderr: &str) -> String {
 
 fn offline(error: String) -> Health {
     Health { level: Level::Error, status_text: error.clone(), error: Some(error), checked_at: Utc::now().to_rfc3339(), ..Default::default() }
+}
+
+/// What a check says when ssh doesn't know a server's name from hosts.conf.
+pub const NOT_IN_SSH_CONFIG: &str = "SSH config doesn't include hosts.conf";
+
+/// ssh looked the alias itself up as an address, though hosts.conf gives it a HostName of its
+/// own: ssh's settings don't include hosts.conf, so ~/.ssh/config needs `Include hosts.conf`.
+/// (ssh lower-cases the name before saying so.)
+pub fn not_in_ssh_config(stderr: &str, alias: &str, host_name: &str) -> bool {
+    !host_name.is_empty()
+        && !host_name.eq_ignore_ascii_case(alias)
+        && stderr.to_ascii_lowercase().contains(&format!("could not resolve hostname {}:", alias.to_ascii_lowercase()))
+}
+
+/// `parse`, plus what only the server's own entry can tell: whether ssh knows its name at all.
+pub fn parse_for(alias: &str, host_name: &str, stdout: &str, stderr: &str, timed_out: bool, now: DateTime<Utc>) -> Health {
+    let h = parse(stdout, stderr, timed_out, now);
+    if h.error.is_some() && !timed_out && not_in_ssh_config(stderr, alias, host_name) {
+        return offline(NOT_IN_SSH_CONFIG.into());
+    }
+    h
 }
 
 /// The SSH result → health. `timed_out` and `stderr` explain a failure; otherwise stdout is parsed.
@@ -840,6 +872,41 @@ wp=/var/www/example/public|6.8.1|1|akismet,5.3,5.4;|\ndone=1\n";
         assert_eq!(h.error.as_deref(), Some("SSH port closed"));
         assert_eq!(parse("", "", true, now()).error.as_deref(), Some("Unreachable (timed out)"));
         assert_eq!(parse("", "Permission denied (publickey).", false, now()).error.as_deref(), Some("Login refused (key not accepted)"));
+        // Windows' OpenSSH words these the same way.
+        assert_eq!(parse("", "ssh: Could not resolve hostname web-9.example.ca: No such host is known. \r\n", false, now()).error.as_deref(), Some("Unknown address"));
+        assert_eq!(parse("", "ssh: connect to host 203.0.113.10 port 22: Connection timed out\r\n", false, now()).error.as_deref(), Some("Unreachable (timed out)"));
+    }
+
+    #[test]
+    fn explains_settings_that_stop_ssh() {
+        let err = |stderr: &str| parse("", stderr, false, now()).error.unwrap();
+        assert_eq!(
+            err("C:\\Users\\sam/.ssh/hosts.conf line 3: Bad configuration option: usekeychain\r\nC:\\Users\\sam/.ssh/hosts.conf: terminating, 1 bad configuration options\r\n"),
+            "SSH config has an option this ssh doesn't know"
+        );
+        assert_eq!(err("Bad owner or permissions on C:\\Users\\sam/.ssh/config\r\n"), "SSH config file is open to other users");
+        assert_eq!(
+            err("Bad permissions. Try removing permissions for user: BUILTIN\\Users (S-1-5-32-545) on file C:/Users/sam/.ssh/id_ed25519.\r\n@@@ WARNING: UNPROTECTED PRIVATE KEY FILE! @@@\r\nsam@203.0.113.10: Permission denied (publickey).\r\n"),
+            "Key file is open to other users"
+        );
+    }
+
+    #[test]
+    fn says_when_ssh_doesnt_know_the_name() {
+        let mac = "ssh: Could not resolve hostname shop-1: nodename nor servname provided, or not known\n";
+        let windows = "ssh: Could not resolve hostname shop-1: No such host is known. \r\n";
+        for stderr in [mac, windows] {
+            assert!(not_in_ssh_config(stderr, "shop-1", "203.0.113.10"));
+            assert_eq!(parse_for("shop-1", "203.0.113.10", "", stderr, false, now()).error.as_deref(), Some(NOT_IN_SSH_CONFIG));
+        }
+        // ssh lower-cases the name it prints.
+        assert!(not_in_ssh_config("ssh: Could not resolve hostname web-a: No such host is known.", "Web-A", "192.0.2.4"));
+        // The alias is the address itself, or the HostName is what didn't resolve: a real DNS problem.
+        assert!(!not_in_ssh_config(mac, "shop-1", ""));
+        assert!(!not_in_ssh_config(mac, "shop-1", "shop-1"));
+        assert!(!not_in_ssh_config("ssh: Could not resolve hostname shop.example.ca: No such host is known.", "shop-1", "shop.example.ca"));
+        assert!(!not_in_ssh_config("ssh: Could not resolve hostname shop-10: x", "shop-1", "203.0.113.10"));
+        assert_eq!(parse_for("shop-1", "shop.example.ca", "", "ssh: Could not resolve hostname shop.example.ca: x", false, now()).error.as_deref(), Some("Unknown address"));
     }
 
     #[test]

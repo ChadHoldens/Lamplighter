@@ -23,7 +23,9 @@ pub enum ErrorKind {
     #[cfg(feature = "local")]
     NoHostsFile,
     #[cfg(feature = "local")]
-    GhosttyBlocked,
+    TerminalBlocked,
+    #[cfg(feature = "local")]
+    SshMissing,
     Unexpected,
 }
 
@@ -44,7 +46,9 @@ impl ErrorKind {
             #[cfg(feature = "local")]
             Self::NoHostsFile => "noHostsFile",
             #[cfg(feature = "local")]
-            Self::GhosttyBlocked => "ghosttyBlocked",
+            Self::TerminalBlocked => "terminalBlocked",
+            #[cfg(feature = "local")]
+            Self::SshMissing => "sshMissing",
             Self::Unexpected => "unexpected",
         }
     }
@@ -63,9 +67,17 @@ impl ErrorKind {
             Self::InvalidRequest => "That request isn’t allowed.",
             Self::Storage => "Couldn’t save that on this computer.",
             #[cfg(feature = "local")]
-            Self::NoHostsFile => "Lamplighter reads your servers from ~/.ssh/hosts.conf, and couldn’t read it. Lamplighter for Mac and the s command create it.",
+            Self::NoHostsFile if cfg!(windows) => "Lamplighter reads your servers from %USERPROFILE%\\.ssh\\hosts.conf and couldn’t read it. Check that it’s a text file saved as UTF-8.",
             #[cfg(feature = "local")]
-            Self::GhosttyBlocked => "Couldn’t open Ghostty. Allow Lamplighter to control Ghostty in System Settings › Privacy & Security › Automation.",
+            Self::NoHostsFile => "Lamplighter reads your servers from ~/.ssh/hosts.conf and couldn’t read it. Check that it’s a text file saved as UTF-8.",
+            #[cfg(feature = "local")]
+            Self::TerminalBlocked if cfg!(windows) => "Couldn’t open the terminal. Choose another one in Lamplighter’s Settings.",
+            #[cfg(feature = "local")]
+            Self::TerminalBlocked => "Couldn’t open the terminal. Allow Lamplighter to control it in System Settings › Privacy & Security › Automation, or choose another one in Lamplighter’s Settings.",
+            #[cfg(feature = "local")]
+            Self::SshMissing if cfg!(windows) => "Lamplighter connects with Windows’ OpenSSH Client, which isn’t installed. An administrator can add it in Settings › System › Optional features.",
+            #[cfg(feature = "local")]
+            Self::SshMissing => "Lamplighter connects with /usr/bin/ssh, which isn’t on this Mac.",
             Self::Unexpected => "Something went wrong while checking Azure.",
         }
     }

@@ -29,9 +29,9 @@ Access comes from each person's own credentials, never from the app:
 | | How it's kept separate |
 |---|---|
 | **Azure** | Each person signs in with their own `az login`. They see only what Azure RBAC lets their account read, and the account picker lists only tenants their account belongs to. The app has no login of its own and stores no credentials; it asks the Azure CLI for a short-lived token and keeps it in memory. |
-| **Local (SSH servers, Mac only)** | Read from the `~/.ssh/hosts.conf` on that Mac and checked with that person's own SSH keys. Nothing about the servers is in the app or the installer. |
+| **Local (SSH servers)** | Read from the `hosts.conf` in that person's own `.ssh` folder, on a Mac or on Windows, and checked with their own SSH keys. Nothing about the servers is in the app or the installer, and without that file the tab doesn't show. |
 | **Display names** | Your own names for resources live in Lamplighter's app-data folder on your computer (`nicknames.json`). Nobody else sees them, and Azure keeps its own names. |
-| **Builds** | The Local tab only exists in a build made with `--features local`. `npm run build` makes an Azure-only app with no SSH code in it; that's the one to give a colleague. |
+| **Builds** | The Local tab only exists in a build made with `--features local` (`npm run build:full`), and only shows once `hosts.conf` exists. `npm run build` makes an Azure-only app with no SSH code in it. |
 
 **Azure permissions:** Reader on a subscription is enough for every check, metrics included. Key Vault expiry dates also need a data-plane role on each vault; **Key Vault Reader** is enough, and it can't see secret values. Where that's missing, or a vault's firewall blocks the computer, the vault's card says so and the rest of the check carries on. Restart, Stop and Start need **Website Contributor** (or Contributor) on the app or its resource group; without it, Azure refuses and Lamplighter says so.
 
@@ -81,26 +81,47 @@ Paste a correlation ID into **Find a request by ID** at the top of Log Search, f
 - **Stack traces:** where an SDK sends no parsed stack, the raw stack is shown if there is one, otherwise the method and assembly where the exception happened. The classic .NET SDK on one of your resources sends neither.
 - **Privacy:** the same rules as Log Search. The ID is escaped and checked in Rust, Application Insights IDs come only from the last check, and nothing found, nor the ID itself, goes into Lamplighter's log. Only counts and timings do.
 
-## Local tab (SSH servers, Mac only for now)
+## Local tab (SSH servers)
 
-The second tab is Lamplighter for Mac's server dashboard. It's only in builds made with `--features local` (`npm run dev:full` / `npm run build:full`), and for now only on a Mac:
+The second tab is Lamplighter for Mac's server dashboard, on a Mac and on Windows. It's only in builds made with `--features local` (`npm run dev:full` / `npm run build:full`), and it only shows once there's a `hosts.conf` in your `.ssh` folder:
 
-- **Windows has no Local tab.** The Windows installer is built without `--features local`, so it has no SSH code. Even a Windows build with that feature wouldn't work yet: the checks run `/usr/bin/ssh` (Windows keeps OpenSSH in `C:\Windows\System32\OpenSSH\`), and **SSH** opens Ghostty through AppleScript.
-- **Each Mac sees only its own servers.** Whoever runs a Local build sees the servers in their own `~/.ssh/hosts.conf`, checked with their own SSH keys.
+- **Each computer sees only its own servers.** Whoever runs it sees the servers in their own `hosts.conf`, checked with their own SSH keys.
+- **The same ssh as the command line:** `/usr/bin/ssh` on a Mac, and Windows' own OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) on Windows. Both read your `.ssh` folder: `~/.ssh` on a Mac, `%USERPROFILE%\.ssh` on Windows.
+
+### Setting it up on Windows
+
+1. **OpenSSH Client.** Windows 10 (version 1809 and later) and Windows 11 have it as an optional feature. If `ssh -V` in a terminal says it isn't found, an administrator can add it in *Settings → System → Optional features*. Lamplighter says so too.
+2. **Your servers.** Put `hosts.conf` in `%USERPROFILE%\.ssh\`, saved as UTF-8. So that ssh knows the names in it, `%USERPROFILE%\.ssh\config` needs this line near the top (a Mac needs it in `~/.ssh/config` too):
+
+   ```text
+   Include hosts.conf
+   ```
+
+   Without it, each card says "SSH config doesn't include hosts.conf".
+3. **Your key.** Put your private key in `%USERPROFILE%\.ssh\`, readable only by your own account; otherwise the cards say "Key file is open to other users". Checks never ask for anything, so a key with a passphrase needs ssh-agent, which Windows turns off by default. Turning it on takes an administrator PowerShell, once:
+
+   ```powershell
+   Get-Service ssh-agent | Set-Service -StartupType Automatic
+   Start-Service ssh-agent
+   ```
+
+   Then run `ssh-add` once, in your own terminal, to give it your key.
+4. **Fingerprints.** Click **SSH** on each server once and accept its fingerprint. Until then, its card says "Fingerprint not trusted yet".
+5. **Settings copied from a Mac.** Windows' ssh stops at options it doesn't know, such as the Mac's `UseKeychain`, and the cards say "SSH config has an option this ssh doesn't know". Add `IgnoreUnknown UseKeychain` at the very top of `config` to fix that.
 
 How it works:
 
-- **Servers** come from `~/.ssh/hosts.conf`, with its `## Group` sections as sidebar groups. To add or edit servers, use Lamplighter for Mac or the `s` command for now.
+- **Servers** come from `hosts.conf`, with its `## Group` sections as sidebar groups. To add or edit servers, edit that file (or use Lamplighter for Mac or the `s` command).
 - **Health check:** the same read-only script as the Mac app, over one SSH connection per server, six at a time, every 15 minutes. It reports updates (security first), reboot needed, disk and memory, PHP (out-of-date code, unsupported versions), certificates and auto-renewal, failed services, Docker containers, PM2 apps, log rotation errors and WordPress updates. Each site's front page is then loaded from this computer.
 - **Actions:**
   - Install Updates, Refresh, Restart PHP-FPM, Update WordPress, Update WP-CLI and Restart Server, using the Mac app's exact scripts and confirmation wording.
-  - The server panel's main buttons are **Update**, **Restart** and **SSH**. **More** has Refresh package lists, Restart PHP-FPM, Update WordPress and Update WP-CLI (when the server has them), Check now and Show logs in Finder.
+  - The server panel's main buttons are **Update**, **Restart** and **SSH**. **More** has Refresh package lists, Restart PHP-FPM, Update WordPress and Update WP-CLI (when the server has them), Check now and Show logs in Finder (File Explorer on Windows).
   - **Fix buttons:** each issue has the button that deals with it: Restart PHP, Restart, Update WP-CLI or Update WordPress, SSH for disk, memory, certificate renewal and log rotation, or a jump to the updates, websites, services or PHP it's about.
   - **Commands for all servers:** the **Commands** menu above the cards updates, restarts PHP-FPM on, or refreshes package lists on every reachable server shown (all of them, or a group or filter), and restarts the ones that need a reboot. It asks once, then runs them one at a time, as the Mac app does.
   - **While it runs:** the panel shows one status line with the latest output; **View output** shows all of it. A restart waits until the server is back. Afterwards it says what happened, e.g. "System update completed (12 packages)", or which paid plugins or themes need a licence.
-  - **SSH** (or double-clicking a card) opens it in Ghostty with `s <server>`.
+  - **SSH** (or double-clicking a card) runs `ssh <server>` in the terminal chosen in **Settings → SSH opens in**: Ghostty, iTerm2 or Terminal on a Mac (whichever are installed, Ghostty first), or a Windows Terminal tab or a console window of its own on Windows. The first time on a Mac, macOS asks whether Lamplighter may control that terminal.
 - **WordPress:** each site's plugin and theme updates (current → new), whether its WordPress is behind, and WP-CLI's version against the latest release (from GitHub, as the Mac app checks it). An out-of-date WP-CLI is an issue, with Update WP-CLI next to it.
-- **Recent activity:** each server's last six commands, how they went and when, with **Open** for that run's full output. They're kept in `~/Library/Logs/Lamplighter`, the same folder and format as Lamplighter for Mac, so runs from either app show in both. **Show in Finder** opens the folder.
+- **Recent activity:** each server's last six commands, how they went and when, with **Open** for that run's full output. On a Mac they're kept in `~/Library/Logs/Lamplighter`, the same folder and format as Lamplighter for Mac, so runs from either app show in both. On Windows they're in `%LOCALAPPDATA%\ca.charlienco.lamplighter.desktop\logs`. **Show in Finder** (**Show in File Explorer** on Windows) opens the folder.
 - **Safety:** only names listed in `hosts.conf` reach ssh, and the scripts are fixed text. Nothing typed in the window goes into them.
 
 ## Subscriptions
@@ -198,7 +219,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # Homebrew's rustup; add this
 npm install
 az login
 npm run dev          # Azure only, like a colleague's copy
-npm run dev:full     # with the Local tab (Mac only)
+npm run dev:full     # with the Local tab
 ```
 
 Other commands:
@@ -280,10 +301,12 @@ src-tauri/src/
   azure/directory.rs  B2C directories: which registration is an app's API, what it offers and to whom
   nicknames.rs        your own display names, saved on this computer
   local/              the Local tab (only with --features local)
-    hosts.rs          reads ~/.ssh/hosts.conf
+    hosts.rs          reads hosts.conf from your .ssh folder
+    platform.rs       where ssh, your home folder and the run logs are, on a Mac and on Windows
     probe.rs          parses the health check and raises the same issues as Lamplighter for Mac
     upcheck.rs        loads each website's front page from this computer
     ssh.rs            ssh <alias> bash -s, with the script on stdin
+    terminal.rs       the SSH button: Ghostty, iTerm2 or Terminal; Windows Terminal or a console window
     actions.rs        Install Updates, Refresh, Restart PHP-FPM, Update WordPress / WP-CLI, Restart Server
     scripts/          the shell scripts, copied unchanged from Lamplighter for Mac
   azure/stacks.rs     runtime names and end-of-support dates
@@ -327,6 +350,7 @@ Lamplighter is made by Chad Holden and released under the [MIT License](LICENSE)
 - **Downloads:** on the GitHub Releases page instead of in a `releases` folder in the repository.
 - **Apps under their plan:** App Services, Function Apps and Standard Logic Apps are listed under the App Service Plan they run on, in the grid and the card list, so you can see which apps share a plan. Problems first still holds: a down app brings its plan's group up with it. Apps on a plan your account can't see are grouped under that plan's name.
 - **Resource group filter:** a menu after the subscription menu shows one resource group in the chosen subscription, or all of them. Each tenant remembers the choice, like the subscription. In small windows the menus are a little narrower, so they still fit on one row.
+- **Local tab on Windows:** the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](#setting-it-up-on-windows).
 
 ### 0.1.9 (2026-12-02)
 

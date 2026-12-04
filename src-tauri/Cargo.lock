@@ -1976,6 +1976,7 @@ version = "0.1.9"
 dependencies = [
  "block2",
  "chrono",
+ "dirs",
  "futures",
  "objc2",
  "objc2-foundation",
