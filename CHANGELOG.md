@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-04)
 
+- **Signed and notarised on Mac:** the Mac download is now signed with an Apple Developer ID and notarised by Apple, so macOS opens it the first time without **Open Anyway**.
 - **Update available in the sidebar:** when a newer version is out, a notice above the signed-in area at the bottom left says so, on the Azure and Local tabs, until it's installed. Clicking it opens **Settings → About** at **Install and restart**, so there's no need to open About to find out.
 
 ## 0.2.2 (2026-12-04)
