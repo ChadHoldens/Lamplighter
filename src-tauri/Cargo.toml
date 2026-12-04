@@ -1,6 +1,6 @@
 [package]
 name = "lamplighter"
-version = "0.1.9"
+version = "0.2.0"
 description = "Health checks for Azure resources and SSH servers"
 license = "MIT"
 edition = "2021"
@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-ut
 futures = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+tauri-plugin-updater = "2"
 # The Local tab's home and app folders (Windows' Known Folders), as Tauri itself finds them.
 dirs = { version = "7", optional = true }
 

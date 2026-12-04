@@ -5,6 +5,7 @@ mod error;
 mod local;
 mod model;
 mod nicknames;
+mod updates;
 
 use std::collections::BTreeMap;
 
@@ -583,6 +584,19 @@ fn take_alert_target(clicks: State<'_, alerts::Clicks>) -> Option<String> {
     clicks.take()
 }
 
+/// Whether there's a newer Lamplighter on GitHub Releases. Settings → About asks when it opens.
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<updates::UpdateStatus, AppError> {
+    updates::check(&app).await
+}
+
+/// Downloads, verifies and installs the newer version, then restarts into it. Progress arrives
+/// as `update-progress` events. Returns only if there turned out to be nothing to install.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<updates::UpdateStatus, AppError> {
+    updates::install(&app).await
+}
+
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -643,7 +657,9 @@ macro_rules! handlers {
             app_identity,
             set_attention,
             show_alert,
-            take_alert_target
+            take_alert_target,
+            check_for_update,
+            install_update
             $(, $extra)*
         ]
     };
@@ -656,6 +672,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
     let builder = builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(alerts::Clicks::default())
         .manage(TokenCache::default())
         .manage(KnownSites::default())
@@ -691,6 +708,7 @@ pub fn run() {
             app.manage(Backdrop(backdrop));
             build_tray(app.handle())?;
             alerts::init(app.handle());
+            updates::start(app.handle());
             Ok(())
         })
         // Closing the window keeps Lamplighter running in the menu bar / system tray.

@@ -1,0 +1,40 @@
+# Runs the Rust tests on every pull request and on main, on a Mac and on Windows.
+# (Ubuntu would need WebKitGTK packages just to compile; these runners are free on a public repo.)
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            runner: macos-latest
+          - name: Windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Tests (Azure only, as published)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # The Local tab (SSH servers), on both: on Windows this also runs ssh.exe the way checks do.
+      - name: Tests (with the Local tab)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features local

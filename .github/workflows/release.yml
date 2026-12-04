@@ -1,0 +1,143 @@
+# Builds Lamplighter for Mac and Windows when a version tag (v0.2.0, …) is pushed, signs the
+# update files, and puts everything on a draft GitHub Release with latest.json for the updater.
+# Installed copies only see the new version once you publish the draft.
+#
+# Needs a repository secret (Settings → Secrets and variables → Actions), see docs/RELEASING.md:
+#   TAURI_SIGNING_PRIVATE_KEY           the contents of ~/.tauri/lamplighter.key
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password, only if the key has one (unset, it's empty)
+# These are the published builds: Azure only, never --features local.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  # One draft release for both builds to upload to (two builds creating it could make two).
+  draft:
+    name: Draft release
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -n 1)
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$GITHUB_REF_NAME" \
+              -f name="Lamplighter ${GITHUB_REF_NAME#v}" \
+              -f body="What's new is in CHANGELOG.md. Windows: the setup .exe. Mac (Apple silicon): the .dmg." \
+              -F draft=true --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac, Apple silicon
+            runner: macos-latest
+            target: aarch64-apple-darwin
+          - name: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the version
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = process.env.GITHUB_REF_NAME;
+            const found = {
+              "package.json": require("./package.json").version,
+              "src-tauri/tauri.conf.json": require("./src-tauri/tauri.conf.json").version,
+              "src-tauri/Cargo.toml": (fs.readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version = "([^"]+)"/m) || [])[1],
+            };
+            const wrong = Object.entries(found).filter(([, v]) => `v${v}` !== tag);
+            for (const [file, v] of wrong) console.log(`::error file=${file}::Version ${v} doesn\x27t match the tag ${tag}`);
+            if (wrong.length) process.exit(1);
+          '
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+          # Optional, Mac: sign with an Apple Developer ID and notarise, so macOS opens the app
+          # without "Open Anyway". Add these secrets, uncomment the lines, and take
+          # "signingIdentity": "-" out of src-tauri/tauri.macos.conf.json.
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                    # .p12, base64
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}          # "Developer ID Application: …"
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                          # an app-specific password
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+          # Optional, Windows: sign the installer so SmartScreen doesn't warn. With Azure Trusted
+          # Signing, set bundle.windows.signCommand in src-tauri/tauri.windows.conf.json and give
+          # it these (from an app registration allowed to sign):
+          # AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          # AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          # AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        with:
+          releaseId: ${{ needs.draft.outputs.id }}
+          updaterJsonPreferNsis: true
+          # tauri.release.conf.json turns on the signed update files (only CI has the key).
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+
+  # Both builds add their platform to latest.json. Make sure neither was lost, so a published
+  # release always updates Mac and Windows alike. If this fails, re-run the failed build job.
+  check:
+    name: Check latest.json
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft.outputs.id }}
+        run: |
+          url=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate --jq '.[] | select(.name == "latest.json") | .url')
+          if [ -z "$url" ]; then echo "::error::The draft release has no latest.json"; exit 1; fi
+          gh api -H "Accept: application/octet-stream" "$url" > latest.json
+          node -e '
+            const feed = JSON.parse(require("fs").readFileSync("latest.json", "utf8"));
+            const tag = process.env.GITHUB_REF_NAME;
+            const problems = [];
+            if (`v${feed.version}`.replace(/^vv/, "v") !== tag) problems.push(`version ${feed.version} isn\x27t ${tag}`);
+            for (const platform of ["darwin-aarch64", "windows-x86_64"]) {
+              const p = feed.platforms?.[platform];
+              if (!p?.url || !p?.signature) problems.push(`${platform} is missing its download or signature`);
+            }
+            for (const problem of problems) console.log(`::error::latest.json: ${problem}`);
+            if (problems.length) process.exit(1);
+            console.log(`latest.json is ready: ${feed.version} for ${Object.keys(feed.platforms).join(", ")}`);
+          '

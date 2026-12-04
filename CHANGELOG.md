@@ -1,0 +1,76 @@
+# Changelog
+
+## Unreleased
+
+- **Local tab on Windows:** the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](docs/GUIDE.md#setting-it-up-on-windows).
+
+## 0.2.0 (2026-12-03)
+
+- **Updates:** Lamplighter checks for a new version when it starts and every six hours after. When there is one, a notice says so, and **Settings → About** shows the version and its notes, with **Install and restart**. Nothing installs until you click it, and an update installs only if its signature matches the key built into Lamplighter. Your own build with the Local tab never updates itself. See [docs/RELEASING.md](docs/RELEASING.md).
+- **Resizable detail panel:** drag the left edge of the panel beside the cards, on the Azure and Local tabs, to make it wider or narrower, or Tab to the edge and use the arrow keys. Double-click the edge (or press Home) to go back to the usual width. Each computer remembers the width.
+- **Alerts:** a desktop alert when a check finds a new problem, on Mac and Windows, saying what the problem is. Clicking it opens Lamplighter on that resource or server. **Settings → Alerts** chooses New issues, Only when down, or Off, and can send a test alert. See [Alerts](docs/GUIDE.md#alerts).
+- **One copy on Windows:** starting Lamplighter again, from the Start menu or a toast, shows the window that's already running instead of opening a second copy with a second tray icon.
+- **Settings look:** Appearance and Alerts are tiles with an icon each, and Cards is a toggle. They're still radio buttons, so the arrow keys move between them.
+- **Scroll bars on Windows:** slim and rounded instead of Windows' grey bars with arrows.
+- **About and licence:** Settings, and About Lamplighter on a Mac, say Lamplighter is made by Chad Holden and released under the MIT License. The licence's text is in [LICENSE](LICENSE).
+- **Downloads:** on the GitHub Releases page instead of in a `releases` folder in the repository, built by GitHub Actions. The Mac build is now a `.dmg`.
+- **README:** a new look, with screenshots. The full guide is now in [docs/GUIDE.md](docs/GUIDE.md), and this changelog has its own file.
+
+## 0.1.9 (2026-12-02)
+
+- **Key Vaults with more than 25 items:** Lamplighter now reads every page of a vault's secrets, keys and certificates. Key Vault sends 25 at a time, and Lamplighter stopped after the first 25 of each, so a bigger vault's item list and search were missing the rest, and the expiry check skipped them too.
+
+## 0.1.8 (2026-12-02)
+
+- **Settings and version:** a gear at the end of the toolbar opens **Settings**, with Appearance, the card layout and an **About** section showing the version and whether the build has the Local tab, plus **Copy version**. Windows has no About menu, so this is how to tell which version is installed. The tray menu has **Settings…** too, and Ctrl+, (⌘, on a Mac) opens it.
+
+## 0.1.7 (2026-12-01)
+
+- **B2C directories you've been invited to:** Lamplighter now also finds them from your own sign-in, so seeing an app's B2C registration and its API permissions no longer needs Reader on the directory's Azure resource. When it finds none, the panel says so, with the command to sign in, instead of leaving the section out. The note for a directory you can't read names the role that's enough: Directory Readers.
+
+## 0.1.6 (2026-12-01)
+
+- **Log Search in KQL:** a **Filters | KQL** switch for writing your own queries. They run read-only, with your own access, on the chosen resource over up to 30 days. Results show any columns, Azure's own message (with the line and column) when a query is wrong, and **Copy results** for a spreadsheet. **Start from the filters** writes a query for the current choices to begin from.
+- **App names:** apps that leave `cloud_RoleName` blank, as Serilog's Application Insights sink does when it's given a connection string, now show under the `Application` name they log, for example "DocStore (Production)", in the App list, the App filter, each entry and the request flow.
+
+## 0.1.5 (2026-12-01)
+
+- **Local tab:** the server panel is tidier: Update, Restart and SSH, with the rest under More, and command output folded into one status line until you open it.
+- **Fix buttons** on each issue, a **Commands** menu for every server shown, and **Recent activity** shared with Lamplighter for Mac, all ported from Lamplighter for Mac.
+- **Rings:** the used part and the rest are separate arcs with a small gap and softly rounded ends, the rest in a lighter shade of the same colour. The status pill beside a name is tinted to match the other tags, and light mode's orange text is a touch darker so it passes 4.5:1 on the pill.
+
+## 0.1.4 (2026-11-30)
+
+- **Card list on the Local tab:** the same Grid / Card list switch as the Azure tab, one choice for both.
+- **Loading:** while the Azure tab lists your resources, a lighthouse sweeps its beam instead of a spinner. It's drawn in the theme's colours, and stands still if Reduce Motion is on.
+
+## 0.1.3 (2026-11-30)
+
+- **Key Vault items:** type-ahead search across every vault's secrets, keys and certificates; a vault lists its items with a filter; a name opens that item in the Azure portal; copy an item's URI.
+- **Card list:** a Grid / Card list switch for All Resources, remembered on each computer.
+- **Identity and permissions** for App Services and Function Apps: built-in sign-in and its app registration's API permissions (with consent), managed identities, their Azure roles and their Microsoft Graph and other API permissions.
+- **B2C API permissions:** an app's API registration in Azure AD B2C, the permissions it offers (forms.read, forms.readall) and which apps have each, with a way to choose the registration by hand.
+- **Contrast:** light mode's green text is a little darker, so green tags on a green tint pass 4.5:1.
+
+## 0.1.2 (2026-11-30)
+
+- **Subscriptions:** a menu to show all subscriptions or one; with all, the cards are grouped by subscription, with app registrations in a Tenant-wide group. Search matches subscription names.
+- **Contrast:** WCAG 2.2 AA in both looks, light and dark: the selected sidebar row in light mode, secondary text and placeholders, status dots, input and menu borders, and dark-mode red and blue text.
+- **Keyboard focus** shows on search boxes.
+- **README:** the Local tab is Mac only for now.
+
+## 0.1.1 (2026-11-30)
+
+- **Native looks:** a Windows look (Segoe UI Variable, Fluent-style controls and dialogs) and Mica on Windows 11; the Mac look is unchanged.
+- **Appearance menu:** System (the default), Light or Dark, also setting the window's title bar.
+- **Downloads** in `releases/`, linked from the README. Mac builds are ad-hoc signed over the whole app, so a downloaded copy opens with Open Anyway.
+
+## 0.1.0 (2026-11-30)
+
+- **Azure tab:** health checks for App Services, Function Apps, App Service Plans, SQL Managed Instance, Logic Apps, Data Factories, Key Vaults and app registrations, including certificate, secret and runtime end-of-support dates.
+- **Restart, Stop and Start** for sites and their slots, asking first.
+- **Your own names** for resources.
+- **Log Search** in Application Insights, and **Find a request by ID** as a request flow.
+- **Signed in as:** shows which account the window is using.
+- **Windows:** a per-user installer that needs no admin rights.
+- **Local tab** (Mac builds made with `--features local`): SSH servers from `~/.ssh/hosts.conf`, ported from Lamplighter for Mac.

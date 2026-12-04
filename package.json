@@ -2,7 +2,7 @@
   "name": "lamplighter",
   "private": true,
   "license": "MIT",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "description": "Lamplighter for Mac and Windows: health checks for Azure resources (and, in your own build, SSH servers).",
   "scripts": {
     "tauri": "tauri",
