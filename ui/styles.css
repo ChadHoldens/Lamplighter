@@ -304,6 +304,19 @@ ul { list-style: none; margin: 0; padding: 0; }
 .side-footer strong { display: block; font-weight: 400; color: var(--text-strong); overflow-wrap: anywhere; }
 .side-footer .account-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .side-footer .notes { display: block; margin-top: 4px; color: var(--orange-text); }
+/* The update notice and the footer stay together at the bottom. */
+.side-bottom { display: flex; flex-direction: column; gap: 10px; }
+.side-update-slot:empty { display: none; }
+.side-update {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px; text-align: left;
+  border: 1px solid var(--accent-border); border-radius: var(--r-control); background: var(--accent-tint);
+  color: var(--text-strong); font-size: 11.5px; line-height: 1.35;
+}
+.side-update:hover { background: var(--accent-select); }
+.side-update-icon { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin-top: 1px; color: var(--accent-text); }
+.side-update-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.side-update-text strong { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.side-update-text span { color: var(--text-2); overflow-wrap: anywhere; }
 
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--dot-unknown); }
 .dot.ok { background: var(--dot-ok); box-shadow: var(--glow-green); }
