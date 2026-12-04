@@ -5,7 +5,9 @@
 # Needs a repository secret (Settings → Secrets and variables → Actions), see docs/RELEASING.md:
 #   TAURI_SIGNING_PRIVATE_KEY           the contents of ~/.tauri/lamplighter.key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password, only if the key has one (unset, it's empty)
-# These are the published builds: Azure only, never --features local.
+# These are the published builds. Both have the Local tab (--features local), which only shows
+# once there's a hosts.conf in the person's .ssh folder. LAMPLIGHTER_PUBLISHED=1 is set only here,
+# so only these builds update themselves (src-tauri/src/updates.rs); anyone's own build doesn't.
 
 name: Release
 
@@ -91,6 +93,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Compiled in: marks a published build, the only kind that updates itself.
+          LAMPLIGHTER_PUBLISHED: '1'
 
           # Optional, Mac: sign with an Apple Developer ID and notarise, so macOS opens the app
           # without "Open Anyway". Add these secrets, uncomment the lines, and take
@@ -112,7 +116,7 @@ jobs:
           releaseId: ${{ needs.draft.outputs.id }}
           updaterJsonPreferNsis: true
           # tauri.release.conf.json turns on the signed update files (only CI has the key).
-          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+          args: --target ${{ matrix.target }} --features local --config src-tauri/tauri.release.conf.json
 
   # Both builds add their platform to latest.json. Make sure neither was lost, so a published
   # release always updates Mac and Windows alike. If this fails, re-run the failed build job.

@@ -15,7 +15,7 @@ default = []
 # The Local (SSH servers) tab, on Mac and Windows:
 #   npm run dev:full  /  npm run build:full
 # A build without it has no SSH code and no Local tab at all. With it, the tab only shows
-# when ~/.ssh/hosts.conf exists.
+# when ~/.ssh/hosts.conf exists. The published builds (release.yml) have it.
 local = ["dep:dirs"]
 
 [build-dependencies]

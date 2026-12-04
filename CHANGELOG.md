@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Local tab on Windows:** the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](docs/GUIDE.md#setting-it-up-on-windows).
+- **Local tab in the downloads:** the Mac and Windows builds on GitHub Releases now include the SSH servers tab. It stays hidden until there's a `hosts.conf` in your `.ssh` folder, so without one Lamplighter looks as it did. Only these published builds update themselves: a build you make yourself, with the Local tab or without, never does, so it's never replaced by a published one.
 
 ## 0.2.0 (2026-12-03)
 

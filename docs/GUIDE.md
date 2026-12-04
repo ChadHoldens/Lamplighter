@@ -13,7 +13,7 @@ Access comes from each person's own credentials, never from the app:
 | **Azure** | Each person signs in with their own `az login`. They see only what Azure RBAC lets their account read, and the account picker lists only tenants their account belongs to. The app has no login of its own and stores no credentials; it asks the Azure CLI for a short-lived token and keeps it in memory. |
 | **Local (SSH servers)** | Read from the `hosts.conf` in that person's own `.ssh` folder, on a Mac or on Windows, and checked with their own SSH keys. Nothing about the servers is in the app or the installer, and without that file the tab doesn't show. |
 | **Display names** | Your own names for resources live in Lamplighter's app-data folder on your computer (`nicknames.json`). Nobody else sees them, and Azure keeps its own names. |
-| **Builds** | The Local tab only exists in a build made with `--features local` (`npm run build:full`), and only shows once `hosts.conf` exists. `npm run build`, like today's published builds, makes an Azure-only app with no SSH code in it. |
+| **Builds** | The published builds on GitHub Releases, Mac and Windows, have the Local tab, and so does a build made with `--features local` (`npm run build:full`). Either way the tab only shows once `hosts.conf` exists, so someone without one sees only Azure. `npm run build` makes an Azure-only app with no SSH code in it. |
 
 **Azure permissions:** Reader on a subscription is enough for every check, metrics included. Key Vault expiry dates also need a data-plane role on each vault; **Key Vault Reader** is enough, and it can't see secret values. Where that's missing, or a vault's firewall blocks the computer, the vault's card says so and the rest of the check carries on. Restart, Stop and Start need **Website Contributor** (or Contributor) on the app or its resource group; without it, Azure refuses and Lamplighter says so.
 
@@ -65,7 +65,7 @@ Paste a correlation ID into **Find a request by ID** at the top of Log Search, f
 
 ## Local tab (SSH servers)
 
-The second tab is the server dashboard from Lamplighter for Mac, an earlier Mac-only app, now on a Mac and on Windows. It's only in builds made with `--features local` (`npm run dev:full` / `npm run build:full`), and it only shows once there's a `hosts.conf` in your `.ssh` folder:
+The second tab is the server dashboard from Lamplighter for Mac, an earlier Mac-only app, now on a Mac and on Windows. It's in the published builds and in builds made with `--features local` (`npm run dev:full` / `npm run build:full`), and it only shows once there's a `hosts.conf` in your `.ssh` folder:
 
 - **Each computer sees only its own servers.** Whoever runs it sees the servers in their own `hosts.conf`, checked with their own SSH keys.
 - **The same ssh as the command line:** `/usr/bin/ssh` on a Mac, and Windows' own OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) on Windows. Both read your `.ssh` folder: `~/.ssh` on a Mac, `%USERPROFILE%\.ssh` on Windows.
@@ -183,7 +183,7 @@ The gear at the right end of the toolbar opens **Settings**. So does **Settingsâ
 - **Cards:** a Grid | Card list toggle, the same choice as the switch above the cards.
 - **Alerts:** New issues, Only when down, or Off, and **Send a test alert**. See [Alerts](#alerts).
 - **About:** the version, whether the build is Azure only or has the Local tab, and that Lamplighter is made by Chad Holden and released under the MIT License. **Copy version** copies a line such as "Lamplighter 0.1.8 (Windows, Azure only)" to paste into a message when something goes wrong. Windows apps have no app menu with an About item, so this is where Windows shows the version. On a Mac, **Lamplighter â†’ About Lamplighter** shows it too, with the same credit and licence.
-- **Updates:** published builds check GitHub Releases when they start and every six hours. A new version gets a notice at the bottom of the window, and About shows its version, date and notes, with **Install and restart** and **Check now**. Your own build with the Local tab never updates itself. How releases are made, and how updates are checked, is in [RELEASING.md](RELEASING.md).
+- **Updates:** published builds check GitHub Releases when they start and every six hours. A new version gets a notice at the bottom of the window, and About shows its version, date and notes, with **Install and restart** and **Check now**. Only published builds update: your own build, with the Local tab or without, never updates itself, so it's never replaced by a published one. To move it onto updates, install the published version over it. How releases are made, and how updates are checked, is in [RELEASING.md](RELEASING.md).
 
 ## Looks: Mac and Windows, light and dark
 
@@ -201,8 +201,8 @@ You need Rust, Node 18+ and the [Azure CLI](https://learn.microsoft.com/cli/azur
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"   # Homebrew's rustup; add this line to ~/.zshrc
 npm install
 az login
-npm run dev          # Azure only, like a colleague's copy
-npm run dev:full     # with the Local tab
+npm run dev          # Azure only
+npm run dev:full     # with the Local tab, like the published builds
 ```
 
 Other commands:
@@ -215,7 +215,7 @@ npm run build        # installer for this OS (.app/.dmg on Mac)
 
 ## Windows
 
-The Windows build is a per-user installer, `Lamplighter_<version>_x64-setup.exe`. It installs into the person's own profile, adds a Start menu entry, and **needs no admin rights**. `src-tauri/tauri.windows.conf.json` limits Windows builds to that installer, so the all-users `.msi`, which does need admin, never gets made. The installer is the Azure-only build.
+The Windows build is a per-user installer, `Lamplighter_<version>_x64-setup.exe`. It installs into the person's own profile, adds a Start menu entry, and **needs no admin rights**. `src-tauri/tauri.windows.conf.json` limits Windows builds to that installer, so the all-users `.msi`, which does need admin, never gets made. The published installer has the Local tab, which only shows once there's a `hosts.conf` (see [Setting it up on Windows](#setting-it-up-on-windows)).
 
 **On the Windows PC:**
 
