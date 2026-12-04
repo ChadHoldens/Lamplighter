@@ -5,6 +5,12 @@
 # Needs a repository secret (Settings → Secrets and variables → Actions), see docs/RELEASING.md:
 #   TAURI_SIGNING_PRIVATE_KEY           the contents of ~/.tauri/lamplighter.key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password, only if the key has one (unset, it's empty)
+# And, to sign and notarise the Mac app (without them it's ad-hoc signed):
+#   APPLE_DEVELOPER_ID_CERT             the Developer ID Application certificate, as PEM
+#   APPLE_DEVELOPER_ID_KEY              its private key, as openssl req wrote it (encrypted)
+#   APPLE_DEVELOPER_ID_KEY_PASSWORD     the key's passphrase
+#   APPLE_ID                            the Apple Account's email address
+#   APPLE_PASSWORD                      an app-specific password for that account
 # These are the published builds. Both have the Local tab (--features local), which only shows
 # once there's a hosts.conf in the person's .ssh folder. LAMPLIGHTER_PUBLISHED=1 is set only here,
 # so only these builds update themselves (src-tauri/src/updates.rs); anyone's own build doesn't.
@@ -95,6 +101,72 @@ jobs:
 
       - run: npm ci
 
+      # Mac: sign with the Apple Developer ID and notarise, so macOS opens the app without
+      # "Open Anyway" (docs/RELEASING.md). The key and certificate go into a keychain made for
+      # this run, from PEM. There's no .p12, because macOS only imports one that uses 3DES and
+      # SHA-1. Without these secrets, the app is ad-hoc signed as before (tauri.macos.conf.json).
+      - name: Signing keychain (Mac)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_DEVELOPER_ID_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT }}
+          APPLE_DEVELOPER_ID_KEY: ${{ secrets.APPLE_DEVELOPER_ID_KEY }}
+          APPLE_DEVELOPER_ID_KEY_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_DEVELOPER_ID_CERT$APPLE_DEVELOPER_ID_KEY" ]; then
+            echo "::warning::No Apple Developer ID secrets, so the Mac app is ad-hoc signed and not notarised."
+            exit 0
+          fi
+          for name in APPLE_DEVELOPER_ID_CERT APPLE_DEVELOPER_ID_KEY APPLE_DEVELOPER_ID_KEY_PASSWORD APPLE_ID APPLE_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::The $name secret isn't set (docs/RELEASING.md)."; exit 1; fi
+          done
+
+          umask 077
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir"
+          kc="$dir/signing.keychain-db"
+          kc_password=$(/usr/bin/openssl rand -hex 32)
+          security create-keychain -p "$kc_password" "$kc"
+          echo "SIGNING_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+
+          # The key is stored encrypted, as openssl req wrote it. macOS's own LibreSSL decrypts it
+          # to the PKCS#1 form the keychain imports, and the decrypted copy is deleted straight away.
+          printf '%s\n' "$APPLE_DEVELOPER_ID_KEY" > "$dir/key.encrypted.pem"
+          if ! /usr/bin/openssl rsa -in "$dir/key.encrypted.pem" -passin env:APPLE_DEVELOPER_ID_KEY_PASSWORD -out "$dir/key.pem" 2>/dev/null; then
+            rm -f "$dir"/key*.pem
+            echo "::error::APPLE_DEVELOPER_ID_KEY_PASSWORD doesn't open APPLE_DEVELOPER_ID_KEY."
+            exit 1
+          fi
+          security import "$dir/key.pem" -k "$kc" -T /usr/bin/codesign
+          rm -f "$dir"/key*.pem
+          printf '%s\n' "$APPLE_DEVELOPER_ID_CERT" > "$dir/cert.pem"
+          security import "$dir/cert.pem" -k "$kc"
+          # Apple's Developer ID G2 intermediate, so the chain is complete whatever the runner has.
+          security import .github/certs/DeveloperIDG2CA.pem -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_password" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+
+          identity=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)
+          team=$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p')
+          if [ -z "$identity" ] || [ -z "$team" ]; then
+            echo "::error::APPLE_DEVELOPER_ID_CERT and APPLE_DEVELOPER_ID_KEY don't make a valid Developer ID Application identity. Are they the certificate and the key it was made from?"
+            exit 1
+          fi
+
+          # Set for tauri-action only here: given APPLE_ID and APPLE_PASSWORD (even empty) without
+          # APPLE_TEAM_ID, Tauri fails the build.
+          eof="EOF_$(/usr/bin/openssl rand -hex 16)"
+          {
+            echo "APPLE_SIGNING_IDENTITY=$identity"
+            echo "APPLE_TEAM_ID=$team"
+            echo "APPLE_ID<<$eof"; printf '%s\n' "$APPLE_ID"; echo "$eof"
+            echo "APPLE_PASSWORD<<$eof"; printf '%s\n' "$APPLE_PASSWORD"; echo "$eof"
+          } >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -103,15 +175,9 @@ jobs:
           # Compiled in: marks a published build, the only kind that updates itself.
           LAMPLIGHTER_PUBLISHED: '1'
 
-          # Optional, Mac: sign with an Apple Developer ID and notarise, so macOS opens the app
-          # without "Open Anyway". Add these secrets, uncomment the lines, and take
-          # "signingIdentity": "-" out of src-tauri/tauri.macos.conf.json.
-          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                    # .p12, base64
-          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}          # "Developer ID Application: …"
-          # APPLE_ID: ${{ secrets.APPLE_ID }}
-          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                          # an app-specific password
-          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Mac signing and notarisation: APPLE_SIGNING_IDENTITY (which overrides the "-" in
+          # tauri.macos.conf.json), APPLE_TEAM_ID, APPLE_ID and APPLE_PASSWORD come from the
+          # Signing keychain step, and only when its secrets are set.
 
           # Optional, Windows: sign the installer so SmartScreen doesn't warn. With Azure Trusted
           # Signing, set bundle.windows.signCommand in src-tauri/tauri.windows.conf.json and give
@@ -126,6 +192,29 @@ jobs:
           updaterJsonPreferNsis: true
           # tauri.release.conf.json turns on the signed update files (only CI has the key).
           args: --target ${{ matrix.target }} --features local --config src-tauri/tauri.release.conf.json
+
+      # The draft release has the files by now, so if this fails, don't publish it.
+      - name: Check the Mac app is signed and notarised
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        shell: bash
+        run: |
+          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Lamplighter.app"
+          codesign --verify --deep --strict "$app"
+          if ! codesign -dv --verbose=2 "$app" 2>&1 | grep -q '^Authority=Developer ID Application: '; then
+            echo "::error::Lamplighter.app isn't signed with the Developer ID."
+            exit 1
+          fi
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.txt"
+          if ! grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/gatekeeper.txt"; then
+            echo "::error::Gatekeeper doesn't accept Lamplighter.app as notarised."
+            exit 1
+          fi
+
+      - name: Remove the signing keychain (Mac)
+        if: always() && env.SIGNING_KEYCHAIN != ''
+        shell: bash
+        run: security delete-keychain "$SIGNING_KEYCHAIN"
 
   # Both builds add their platform to latest.json. Make sure neither was lost, so a published
   # release always updates Mac and Windows alike. If this fails, re-run the failed build job.
