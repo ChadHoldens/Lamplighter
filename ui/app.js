@@ -982,7 +982,7 @@ function sidebar() {
     kindRows.length ? h('nav', { 'aria-labelledby': 'types-heading' }, h('h2', { id: 'types-heading', class: 'side-heading' }, 'Types'), h('ul', { class: 'side-list' }, kindRows)) : null,
     toolRows.length ? h('nav', { 'aria-labelledby': 'tools-heading' }, h('h2', { id: 'tools-heading', class: 'side-heading' }, 'Tools'), h('ul', { class: 'side-list' }, toolRows)) : null,
     h('div', { class: 'side-spacer' }),
-    footer,
+    h('div', { class: 'side-bottom' }, sideUpdate(), footer),
   );
 }
 
@@ -2894,11 +2894,11 @@ function localSidebar() {
     h('nav', { 'aria-label': 'Server status' }, h('ul', { class: 'side-list' }, rows)),
     groupRows.length ? h('nav', { 'aria-labelledby': 'groups-heading' }, h('h2', { id: 'groups-heading', class: 'side-heading' }, 'Groups'), h('ul', { class: 'side-list' }, groupRows)) : null,
     h('div', { class: 'side-spacer' }),
-    h('div', { class: 'side-footer' },
+    h('div', { class: 'side-bottom' }, sideUpdate(), h('div', { class: 'side-footer' },
       h('span', { class: local.error ? 'bad' : 'ok' }, icon('server', 15)),
       h('div', {},
         h('strong', { title: 'Your SSH servers. Edit this file to add or change them.' }, `Servers from ${localFacts().hostsFile}`),
-        h('span', {}, local.checking.size ? `Checking ${local.checking.size}…` : checked ? `Checked ${ago(checked)} · every ${CHECK_EVERY_MINUTES} min` : `Checks every ${CHECK_EVERY_MINUTES} min`))),
+        h('span', {}, local.checking.size ? `Checking ${local.checking.size}…` : checked ? `Checked ${ago(checked)} · every ${CHECK_EVERY_MINUTES} min` : `Checks every ${CHECK_EVERY_MINUTES} min`)))),
   );
 }
 
@@ -3840,8 +3840,42 @@ function showUpdateProgress() {
   if (label) label.textContent = (updateState.percent ?? 0) >= 100 ? 'Installing…' : 'Downloading…';
 }
 
-/** Redraws the update part of About. If a button in it had focus, its replacement gets focus. */
+/**
+ * Above the signed-in area, on both tabs: a newer version is out (or installing), so nobody has
+ * to open About to find out. Empty otherwise, so it can be filled in place when a check finds one.
+ */
+function sideUpdate() {
+  const u = updateState;
+  const slot = h('div', { id: 'side-update', class: 'side-update-slot' });
+  if (u?.status !== 'available' && u?.status !== 'installing') return slot;
+  const installing = u.status === 'installing';
+  slot.append(h('button', {
+    id: 'side-update-btn',
+    type: 'button',
+    class: 'side-update',
+    title: 'Open Settings at About, with Install and restart',
+    onClick: () => openSettings({ focusUpdate: true }),
+  },
+  h('span', { class: 'side-update-icon' }, installing ? h('span', { class: 'spinner small', 'aria-hidden': 'true' }) : icon('upCircle', 16)),
+  h('span', { class: 'side-update-text' },
+    h('strong', {}, installing ? 'Updating Lamplighter…' : 'Update available'),
+    h('span', {}, installing ? `Version ${u.version}` : `Version ${u.version} · Install from Settings`))));
+  return slot;
+}
+
+/** Redraws the sidebar notice in place, keeping focus on it if it had it. */
+function refreshSideUpdate() {
+  const slot = document.getElementById('side-update');
+  if (!slot) return;
+  const hadFocus = slot.contains(document.activeElement);
+  const next = sideUpdate();
+  slot.replaceWith(next);
+  if (hadFocus) (next.querySelector('button') ?? document.getElementById('settings-btn'))?.focus({ preventScroll: true });
+}
+
+/** Redraws the update part of About, and the sidebar notice. If a button in About had focus, its replacement gets focus. */
 function renderUpdateBox() {
+  refreshSideUpdate();
   const box = document.getElementById('update-box');
   if (!box) return;
   const hadFocus = box.contains(document.activeElement);
@@ -3895,7 +3929,7 @@ function updateFound(found) {
   if (updateState?.status === 'installing') return;
   updateState = found;
   renderUpdateBox();
-  if (!settingsDialog) toast(`Lamplighter ${found.version} is available.`, { label: 'Details', onClick: () => openSettings() });
+  if (!settingsDialog) toast(`Lamplighter ${found.version} is available.`, { label: 'Details', onClick: () => openSettings({ focusUpdate: true }) });
 }
 
 // ---------- Settings ----------
@@ -3956,7 +3990,8 @@ function settingsChoice({ name, legend, options, current, onPick, style = 'tiles
 let settingsDialog = null;
 
 /** Appearance, the card layout, and which version this is. Windows has no app menu with an About item. */
-function openSettings() {
+/** `focusUpdate`: start on About's update part (Install and restart), as the sidebar notice does. */
+function openSettings({ focusUpdate = false } = {}) {
   if (settingsDialog) return;
   closeMenu({ restoreFocus: false });
   const opener = document.activeElement;
@@ -4035,7 +4070,9 @@ function openSettings() {
   document.body.append(dialog);
   settingsDialog = dialog;
   dialog.showModal();
-  dialog.querySelector('input:checked')?.focus();
+  const updateStart = focusUpdate ? (dialog.querySelector('#update-install') ?? dialog.querySelector('#update-check')) : null;
+  (updateStart ?? dialog.querySelector('input:checked'))?.focus();
+  updateStart?.scrollIntoView({ block: 'nearest' });
   // A version the background check found is still current: installing checks again anyway.
   if (!['available', 'installing', 'off'].includes(updateState?.status)) checkForUpdate();
 }
