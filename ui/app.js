@@ -147,6 +147,8 @@ const LAYOUTS = [
 
 const state = {
   info: { version: '', localEnabled: false },
+  /** From local_info, in a build with the Local tab: hosts.conf, names, terminals. */
+  localInfo: null,
   source: 'azure',
   tenants: [],
   tenantId: null,
@@ -833,7 +835,7 @@ const searchInput = h('input', {
 });
 
 function sourceTabs() {
-  if (!state.info.localEnabled) return null;
+  if (!localShown()) return null;
   const attention = resources().filter(needsAttention).length;
   const down = resources().some((r) => r.level === 'error');
   const tab = (id, label, glyph, extra) =>
@@ -2414,8 +2416,9 @@ function flowView() {
 
 // ---------- Local tab ----------
 
-// Your own servers from ~/.ssh/hosts.conf, checked over SSH with your own keys. Ported from
-// Lamplighter for Mac: same checks, same actions, same confirmation wording.
+// Your own servers from ~/.ssh/hosts.conf (%USERPROFILE%\.ssh\hosts.conf on Windows), checked
+// over SSH with your own keys. Ported from Lamplighter for Mac: same checks, same actions, same
+// confirmation wording. The tab only shows once hosts.conf exists.
 
 const local = {
   servers: [],
@@ -2430,9 +2433,48 @@ const local = {
   selected: null,
   /** alias → { action, state: 'queued' | 'running' | 'done' | 'failed', summary, detail, licence, log: [], open } */
   runs: {},
-  /** alias → { status: 'loading' | 'ready' | 'error', items } from ~/Library/Logs/Lamplighter */
+  /** alias → { status: 'loading' | 'ready' | 'error', items } from the log folder */
   activity: {},
 };
+
+/** The Local tab's facts (from Rust), or in the browser preview those of the look being shown. */
+function localFacts() {
+  if (!api.isApp) return api.previewLocalInfo(isMacLook());
+  return state.localInfo ?? { hostsFound: false, hostsFile: 'hosts.conf', fileManager: isMacLook() ? 'Finder' : 'File Explorer', terminals: [] };
+}
+
+/** A build with the Local tab shows it once hosts.conf exists. */
+const localShown = () => Boolean(state.info.localEnabled && localFacts().hostsFound);
+
+/** Reads local_info again. When hosts.conf has just appeared, loads the servers and shows the tab. */
+async function loadLocalInfo() {
+  const was = localShown();
+  try {
+    state.localInfo = await api.localInfo();
+  } catch (e) {
+    console.error(e);
+  }
+  if (!was && localShown()) {
+    render();
+    loadServers();
+  }
+}
+
+/** Which terminal SSH opens, chosen in Settings and remembered on this computer. */
+const TERMINAL_KEY = 'lamplighter.terminal';
+
+/** The chosen terminal while it's installed, otherwise the default (the first). */
+function chosenTerminal() {
+  const list = localFacts().terminals ?? [];
+  return list.find((t) => t.id === recall(TERMINAL_KEY)) ?? list[0] ?? null;
+}
+
+/** "Ghostty", "Windows Terminal", "a console window": for "Open web-01 in …". */
+function inTerminal() {
+  const t = chosenTerminal();
+  if (!t) return 'a terminal';
+  return t.id === 'console' ? 'a console window' : t.name;
+}
 
 const LOCAL_STATUSES = [
   ['all', 'All Servers'],
@@ -2681,7 +2723,7 @@ async function showRunLogs() {
 
 async function connect(alias) {
   try {
-    await api.localConnect(alias);
+    await api.localConnect(alias, chosenTerminal()?.id);
   } catch (e) {
     toast(errorText(asError(e)));
   }
@@ -2761,8 +2803,8 @@ function connectButton(alias, className, id) {
     id,
     type: 'button',
     class: className,
-    title: `Open ${alias} in Ghostty`,
-    'aria-label': `Connect to ${alias} in Ghostty`,
+    title: `Open ${alias} in ${inTerminal()}`,
+    'aria-label': `Connect to ${alias} in ${inTerminal()}`,
     disabled: !api.isApp,
     onClick: (e) => {
       e.stopPropagation();
@@ -2855,7 +2897,7 @@ function localSidebar() {
     h('div', { class: 'side-footer' },
       h('span', { class: local.error ? 'bad' : 'ok' }, icon('server', 15)),
       h('div', {},
-        h('strong', { title: 'The same list Lamplighter for Mac and the s command use. Edit servers there.' }, 'Servers from ~/.ssh/hosts.conf'),
+        h('strong', { title: 'Your SSH servers. Edit this file to add or change them.' }, `Servers from ${localFacts().hostsFile}`),
         h('span', {}, local.checking.size ? `Checking ${local.checking.size}…` : checked ? `Checked ${ago(checked)} · every ${CHECK_EVERY_MINUTES} min` : `Checks every ${CHECK_EVERY_MINUTES} min`))),
   );
 }
@@ -2869,7 +2911,7 @@ function localGrid() {
   } else if (!local.loaded) {
     content = empty(null, 'Loading servers…');
   } else if (!local.servers.length) {
-    content = empty('server', 'No servers yet', 'Add servers in Lamplighter for Mac or with the s command; they land in ~/.ssh/hosts.conf, and show up here.');
+    content = empty('server', 'No servers yet', `Add a Host entry for each server to ${localFacts().hostsFile}, and they show up here.`);
   } else if (!list.length) {
     content = state.search ? empty('search', 'No matches', `Nothing matches “${state.search}”.`) : empty('check', 'Nothing here', 'No servers match this filter.');
   } else {
@@ -2980,7 +3022,7 @@ function moreMenu(s, hl, offline) {
       hl?.wpcli && !hl.wpcli.fromPackage ? command('updateWpCli', 'Update WP-CLI…') : null,
       'separator',
       { label: 'Check now', glyph: 'stethoscope', disabled: local.checking.has(s.alias), onSelect: () => checkServer(s.alias) },
-      { label: 'Show logs in Finder', glyph: 'folder', disabled: !api.isApp, onSelect: showRunLogs },
+      { label: `Show logs in ${localFacts().fileManager}`, glyph: 'folder', disabled: !api.isApp, onSelect: showRunLogs },
     ],
   });
 }
@@ -3028,7 +3070,7 @@ function issueFix(s, hl, issue, offline, shown) {
   const busy = serverBusy(s.alias);
   const run = (action, label) => h('button', { type: 'button', class: 'secondary-btn small issue-fix', disabled: offline || busy, onClick: () => runServerAction(s.alias, action) }, label);
   const view = (id, label) => (shown.has(id) ? h('button', { type: 'button', class: 'secondary-btn small issue-fix', onClick: () => showSection(id) }, label) : null);
-  const ssh = () => h('button', { type: 'button', class: 'secondary-btn small issue-fix', disabled: !api.isApp, title: `Open ${s.alias} in Ghostty`, onClick: () => connect(s.alias) }, 'SSH');
+  const ssh = () => h('button', { type: 'button', class: 'secondary-btn small issue-fix', disabled: !api.isApp, title: `Open ${s.alias} in ${inTerminal()}`, onClick: () => connect(s.alias) }, 'SSH');
   switch (issue.kind) {
     case 'securityUpdates': return view('srv-updates', 'View updates');
     case 'phpRestart': return run('restartPhp', 'Restart PHP');
@@ -3094,11 +3136,11 @@ function wordpressSurface(s, hl, offline) {
   return anchored(surface('WordPress', updateAll, cli, sites.map(site)), 'srv-wordpress');
 }
 
-/** The last few commands run on this server, by either Lamplighter, from ~/Library/Logs/Lamplighter. */
+/** The last few commands run on this server, from the log folder (on a Mac, by either Lamplighter). */
 function activitySurface(alias) {
   queueMicrotask(() => loadActivity(alias));
   const entry = local.activity[alias];
-  const finder = h('button', { type: 'button', class: 'link-btn', disabled: !api.isApp, onClick: showRunLogs }, 'Show in Finder');
+  const finder = h('button', { type: 'button', class: 'link-btn', disabled: !api.isApp, onClick: showRunLogs }, `Show in ${localFacts().fileManager}`);
   let content;
   if (!entry || (entry.status === 'loading' && !entry.items.length)) content = h('p', { class: 'all-clear' }, 'Reading the activity log…');
   else if (entry.status === 'error' && !entry.items.length) content = h('p', { class: 'all-clear' }, 'Couldn’t read the activity log.');
@@ -3112,7 +3154,7 @@ function activitySurface(alias) {
 
 function localDetail() {
   const s = local.servers.find((x) => x.alias === local.selected);
-  if (!s) return h('section', { class: 'detail' }, empty('server', 'No server selected', 'Click a server to see its health. Double-click to open it in Ghostty.'));
+  if (!s) return h('section', { class: 'detail' }, empty('server', 'No server selected', `Click a server to see its health. Double-click to open it in ${inTerminal()}.`));
   const hl = local.health[s.alias];
   const run = local.runs[s.alias];
   const level = serverLevel(s.alias);
@@ -3665,7 +3707,7 @@ function openFromAlert(target) {
       return;
     }
     revealResource(t.id, t.summary);
-  } else if (t?.source === 'local' && typeof t.alias === 'string' && state.info.localEnabled) {
+  } else if (t?.source === 'local' && typeof t.alias === 'string' && localShown()) {
     state.source = 'local';
     if (t.summary) {
       local.status = 'all';
@@ -3858,6 +3900,25 @@ function updateFound(found) {
 
 // ---------- Settings ----------
 
+/** Local tab: which terminal SSH opens, when there's more than one to choose from. */
+function terminalSettings() {
+  const list = localFacts().terminals ?? [];
+  if (!localShown() || list.length < 2) return null;
+  const group = settingsChoice({
+    name: 'set-terminal',
+    legend: 'SSH opens in',
+    style: 'toggle',
+    options: list.map((t) => [t.id, t.name, 'terminal']),
+    current: chosenTerminal()?.id,
+    onPick: (value) => {
+      remember(TERMINAL_KEY, value);
+      renderLayout();
+    },
+  });
+  group.querySelector('legend').after(h('p', { class: 'settings-hint' }, 'Where the SSH button, and double-clicking a server, run ssh with that server’s name.'));
+  return group;
+}
+
 const isMacLook = () => document.documentElement.dataset.platform !== 'windows';
 
 function settingsButton() {
@@ -3951,6 +4012,7 @@ function openSettings() {
       },
     }),
     alertSettings(),
+    terminalSettings(),
     h('section', { class: 'settings-group', 'aria-labelledby': 'about-title' },
       h('h3', { id: 'about-title', class: 'settings-heading' }, 'About'),
       h('div', { class: 'about' },
@@ -4053,11 +4115,15 @@ async function start() {
   });
   api.onCheckNow(() => {
     runCheck();
-    if (state.info.localEnabled) checkAllServers();
+    if (localShown()) checkAllServers();
   });
   setInterval(() => {
     if (!state.checking && state.tenantId) runCheck();
-    if (state.info.localEnabled && !local.checking.size) checkAllServers();
+    if (localShown()) {
+      if (!local.checking.size) checkAllServers();
+    } else if (state.info.localEnabled) {
+      loadLocalInfo();
+    }
   }, CHECK_EVERY_MINUTES * 60 * 1000);
   if (state.info.localEnabled) {
     api.onLocalOutput(({ alias, text }) => {
@@ -4067,7 +4133,12 @@ async function start() {
       if (run.log.length > 4000) run.log.splice(0, run.log.length - 3000);
       if (state.source === 'local' && local.selected === alias) scheduleLocalRender();
     });
-    loadServers();
+    // A hosts.conf made while Lamplighter is open shows the tab the next time its window is used.
+    window.addEventListener('focus', () => {
+      if (!localShown()) loadLocalInfo();
+    });
+    if (api.isApp) await loadLocalInfo();
+    else loadServers();
   }
   setInterval(() => {
     const label = document.getElementById('checked-label');

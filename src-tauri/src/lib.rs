@@ -688,6 +688,7 @@ pub fn run() {
         .manage(local::WordPressLatest::default())
         .manage(local::WpCliLatest::default())
         .invoke_handler(handlers![
+            local::local_info,
             local::local_servers,
             local::local_check,
             local::local_action,

@@ -1,8 +1,9 @@
-//! Reads ~/.ssh/hosts.conf, the same file Lamplighter for Mac and the `s` picker use:
-//! "## Group" lines, one "Host" block per server, "# desc:" descriptions. Read-only here;
-//! editing stays in Lamplighter for Mac (or the file itself).
+//! Reads ~/.ssh/hosts.conf (%USERPROFILE%\.ssh\hosts.conf on Windows), the same file
+//! Lamplighter for Mac and the `s` picker use: "## Group" lines, one "Host" block per server,
+//! "# desc:" descriptions. Read-only here; edit the file itself (or use Lamplighter for Mac).
+//! ssh learns these names from an `Include hosts.conf` line in ~/.ssh/config.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -47,6 +48,8 @@ pub fn parse(text: &str) -> Vec<Server> {
     let mut group = String::new();
     let mut current: Option<Server> = None;
 
+    // Older Notepad starts UTF-8 files with a byte-order mark, which would hide the first line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.lines() {
         let t = line.trim();
         if t == "##" || t.starts_with("## ") {
@@ -83,13 +86,22 @@ pub fn parse(text: &str) -> Vec<Server> {
     servers
 }
 
-pub fn path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ssh").join("hosts.conf"))
+fn path_in(home: &Path) -> PathBuf {
+    home.join(".ssh").join("hosts.conf")
 }
 
-/// The servers in ~/.ssh/hosts.conf (following the symlink to your dotfiles, if it is one).
+pub fn path() -> Option<PathBuf> {
+    super::platform::home().map(|h| path_in(&h))
+}
+
+/// Whether there's a hosts.conf at all. Without one, the Local tab stays hidden.
+pub fn exists() -> bool {
+    path().is_some_and(|p| p.exists())
+}
+
+/// The servers in hosts.conf (following the symlink to your dotfiles, if it is one).
 pub fn load() -> std::io::Result<Vec<Server>> {
-    let p = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no HOME"))?;
+    let p = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home folder"))?;
     Ok(parse(&std::fs::read_to_string(p)?))
 }
 
@@ -110,6 +122,20 @@ mod tests {
         assert_eq!(s[1].address, "root@203.0.113.10:2222");
         assert_eq!(s[2].group, "Personal");
         assert_eq!(s[2].address, "deploy@blog.example.ca");
+    }
+
+    #[test]
+    fn notepad_files_read_the_same() {
+        let windows = format!("\u{feff}{}", SAMPLE.replace('\n', "\r\n"));
+        assert_eq!(parse(&windows), parse(SAMPLE));
+        assert_eq!(parse("\u{feff}Host first\r\n  HostName 192.0.2.1\r\n")[0].address, "192.0.2.1");
+    }
+
+    #[test]
+    fn hosts_conf_is_in_the_ssh_folder() {
+        let p = path_in(Path::new("home"));
+        let parts: Vec<_> = p.iter().map(|c| c.to_string_lossy().into_owned()).collect();
+        assert_eq!(parts, ["home", ".ssh", "hosts.conf"]);
     }
 
     #[test]

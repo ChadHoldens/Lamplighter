@@ -110,6 +110,21 @@ export async function setNickname(resourceId, name) {
 
 // ---------- Local tab (SSH servers; only in builds made with --features local) ----------
 
+/**
+ * The Local tab's facts about this computer: whether hosts.conf exists (the tab stays hidden
+ * without it), what to call that file and the file manager, and the terminals SSH can open,
+ * the default first. In the preview, those of the look being shown.
+ */
+export async function localInfo() {
+  return isApp ? call('local_info') : null;
+}
+
+export function previewLocalInfo(mac) {
+  return mac
+    ? { hostsFound: true, hostsFile: '~/.ssh/hosts.conf', fileManager: 'Finder', terminals: [{ id: 'ghostty', name: 'Ghostty' }, { id: 'iterm', name: 'iTerm2' }, { id: 'terminal', name: 'Terminal' }] }
+    : { hostsFound: true, hostsFile: '%USERPROFILE%\\.ssh\\hosts.conf', fileManager: 'File Explorer', terminals: [{ id: 'windowsTerminal', name: 'Windows Terminal' }, { id: 'console', name: 'Console window' }] };
+}
+
 export async function localServers() {
   return isApp ? call('local_servers') : SAMPLE_SERVERS;
 }
@@ -137,7 +152,7 @@ export async function localAction(alias, action) {
 /** In the preview, what's been run this session, shown in Recent activity. */
 const previewRuns = [];
 
-/** A server's last few commands, from ~/Library/Logs/Lamplighter (shared with Lamplighter for Mac). */
+/** A server's last few commands, from the log folder (on a Mac, shared with Lamplighter for Mac). */
 export async function localActivity(alias) {
   if (isApp) return call('local_activity', { alias });
   await pause(200);
@@ -149,7 +164,7 @@ export async function localOpenLog(file) {
   if (isApp) return call('local_open_log', { file });
 }
 
-/** Shows ~/Library/Logs/Lamplighter in Finder. */
+/** Shows the log folder in Finder or File Explorer. */
 export async function localShowLogs() {
   if (isApp) return call('local_show_logs');
 }
@@ -159,8 +174,9 @@ export function onLocalOutput(handler) {
   else outputHandlers.push(handler);
 }
 
-export async function localConnect(alias) {
-  if (isApp) return call('local_connect', { alias });
+/** Opens `ssh <alias>` in `terminal` (an id from localInfo), or the default one if that's null. */
+export async function localConnect(alias, terminal) {
+  if (isApp) return call('local_connect', { alias, terminal: terminal ?? null });
 }
 
 /**

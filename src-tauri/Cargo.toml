@@ -12,10 +12,11 @@ crate-type = ["rlib"]
 
 [features]
 default = []
-# The Local (SSH servers) tab. Only your own build turns this on:
+# The Local (SSH servers) tab, on Mac and Windows:
 #   npm run dev:full  /  npm run build:full
-# A build without it has no SSH code and no Local tab at all.
-local = []
+# A build without it has no SSH code and no Local tab at all. With it, the tab only shows
+# when ~/.ssh/hosts.conf exists.
+local = ["dep:dirs"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -32,6 +33,8 @@ futures = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 tauri-plugin-updater = "2"
+# The Local tab's home and app folders (Windows' Known Folders), as Tauri itself finds them.
+dirs = { version = "7", optional = true }
 
 # Alerts on a Mac: Apple's UserNotifications framework, through the same objc2 bindings Tauri uses.
 [target.'cfg(target_os = "macos")'.dependencies]

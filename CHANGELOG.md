@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Local tab on Windows:** the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](docs/GUIDE.md#setting-it-up-on-windows).
+
 ## 0.2.0 (2026-12-03)
 
 - **Updates:** Lamplighter checks for a new version when it starts and every six hours after. When there is one, a notice says so, and **Settings → About** shows the version and its notes, with **Install and restart**. Nothing installs until you click it, and an update installs only if its signature matches the key built into Lamplighter. Your own build with the Local tab never updates itself. See [docs/RELEASING.md](docs/RELEASING.md).

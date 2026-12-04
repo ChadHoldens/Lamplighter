@@ -35,7 +35,6 @@ jobs:
       - name: Tests (Azure only, as published)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      # The Local tab (SSH servers) is only ever built on a Mac.
+      # The Local tab (SSH servers), on both: on Windows this also runs ssh.exe the way checks do.
       - name: Tests (with the Local tab)
-        if: runner.os == 'macOS'
         run: cargo test --manifest-path src-tauri/Cargo.toml --features local
