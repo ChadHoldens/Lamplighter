@@ -31,6 +31,39 @@ Without a password, skip the second secret. The workflow then passes an empty pa
 
 A local `npm run build` doesn't make update files, so it doesn't need the key. The workflow turns them on with `--config src-tauri/tauri.release.conf.json`.
 
+## Once: Mac code signing
+
+With an Apple Developer ID, the workflow signs and notarises the Mac app, so macOS opens it without **Open Anyway**. Without these secrets it's ad-hoc signed, as before. You don't need the App Store, and the Account Holder of the Apple Developer team has to make the certificate.
+
+1. In a folder that isn't synced (not OneDrive or iCloud Desktop), make a private key and a certificate request. It asks for a passphrase for the key:
+
+   ```bash
+   openssl req -new -newkey rsa:2048 -keyout developer-id.key -out developer-id.csr -subj "/CN=Your Name/C=CA"
+   ```
+
+2. At [developer.apple.com](https://developer.apple.com/account/resources/certificates/add), add a **Developer ID Application** certificate (G2 Sub-CA), upload `developer-id.csr`, and download the `.cer`. Then turn it into PEM:
+
+   ```bash
+   openssl x509 -inform DER -in developerID_application.cer -out developer-id.pem
+   ```
+
+3. At [account.apple.com](https://account.apple.com), under **Sign-In and Security → App-Specific Passwords**, make one for notarisation.
+4. Add the secrets. The last three ask for the key's passphrase, your Apple Account's email address and the app-specific password:
+
+   ```bash
+   gh secret set APPLE_DEVELOPER_ID_CERT < developer-id.pem
+   gh secret set APPLE_DEVELOPER_ID_KEY < developer-id.key
+   gh secret set APPLE_DEVELOPER_ID_KEY_PASSWORD
+   gh secret set APPLE_ID
+   gh secret set APPLE_PASSWORD
+   ```
+
+5. Back up `developer-id.key` and its passphrase in your password manager, then delete the folder.
+
+There's no `.p12`: macOS only imports one that uses 3DES and SHA-1. So the workflow decrypts the key on the runner and imports the key and certificate into a keychain it makes for the run and deletes afterwards. It finds the signing identity and Team ID from the certificate, and adds Apple's Developer ID G2 intermediate from `.github/certs/`. After the build, it checks that the app is signed with the Developer ID, notarised and stapled, and fails if not.
+
+The certificate's expiry date is on developer.apple.com. Before then, make a new one the same way and replace the first three secrets.
+
 ## Each release
 
 1. Set the new version, for example 0.2.0, in `package.json` and `package-lock.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`:
@@ -50,7 +83,7 @@ A local `npm run build` doesn't make update files, so it doesn't need the key. T
 4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions and that the changelog has notes for it (`.github/scripts/update-notes.mjs`), then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, both with the Local tab, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms and the notes. If that fails, re-run the failed build job.
 5. Open the draft under **Releases**, try the installers if you like, edit the notes, and **Publish release**. Installed copies offer it at their next check. Editing the release page's notes doesn't change the ones in `latest.json`.
 
-The builds aren't code-signed yet, so first installs still meet Gatekeeper's "Open Anyway" and SmartScreen's "Run anyway". Updates don't, and they don't need code signing. `release.yml` has commented-out places for an Apple Developer ID with notarisation, and for Windows signing with Azure Trusted Signing.
+With the Mac signing secrets set, the Mac app is signed and notarised, and the build fails if it isn't. The Windows installer isn't code-signed yet, so first installs still meet SmartScreen's "Run anyway". Updates don't, and they don't need code signing. `release.yml` has a commented-out place for Windows signing with Azure Trusted Signing.
 
 ## CI
 
