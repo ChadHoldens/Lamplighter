@@ -19,6 +19,8 @@ pub enum ErrorKind {
     Network,
     InvalidRequest,
     Storage,
+    UpdateCheck,
+    UpdateInstall,
     /// Local tab only (`--features local`).
     #[cfg(feature = "local")]
     NoHostsFile,
@@ -41,6 +43,8 @@ impl ErrorKind {
             Self::Network => "network",
             Self::InvalidRequest => "invalidRequest",
             Self::Storage => "storage",
+            Self::UpdateCheck => "updateCheck",
+            Self::UpdateInstall => "updateInstall",
             #[cfg(feature = "local")]
             Self::NoHostsFile => "noHostsFile",
             #[cfg(feature = "local")]
@@ -62,6 +66,8 @@ impl ErrorKind {
             Self::Network => "Couldn’t reach Azure. Check your connection and try again.",
             Self::InvalidRequest => "That request isn’t allowed.",
             Self::Storage => "Couldn’t save that on this computer.",
+            Self::UpdateCheck => "Couldn’t check for a newer version. Try again later.",
+            Self::UpdateInstall => "Couldn’t install the update. Try again later, or download it from the Releases page.",
             #[cfg(feature = "local")]
             Self::NoHostsFile => "Lamplighter reads your servers from ~/.ssh/hosts.conf, and couldn’t read it. Lamplighter for Mac and the s command create it.",
             #[cfg(feature = "local")]

@@ -3743,6 +3743,119 @@ function alertSettings() {
   return group;
 }
 
+// ---------- Updates ----------
+// Settings → About says whether a newer Lamplighter is out and installs it. Rust does the
+// checking, downloading and signature check; this side only shows the answer.
+
+/**
+ * The latest answer: what Rust returned ({ status: 'upToDate' | 'available' | 'off', current,
+ * version?, date?, notes? }), or { status: 'checking' }, { status: 'error', error }, or an
+ * available update with status 'installing' (and `percent`) or an `installError`.
+ */
+let updateState = null;
+
+function publishedOn(date) {
+  const d = new Date(date ?? '');
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+async function checkForUpdate() {
+  if (updateState?.status === 'checking' || updateState?.status === 'installing') return;
+  updateState = { status: 'checking' };
+  renderUpdateBox();
+  try {
+    updateState = await api.checkForUpdate();
+  } catch (e) {
+    updateState = { status: 'error', error: asError(e) };
+  }
+  renderUpdateBox();
+}
+
+async function installUpdate() {
+  const found = updateState;
+  if (found?.status !== 'available') return;
+  updateState = { ...found, status: 'installing', percent: 0, installError: null };
+  renderUpdateBox();
+  try {
+    // Lamplighter restarts into the new version, so this only comes back when there was
+    // nothing to install after all (and in the preview).
+    updateState = await api.installUpdate((percent) => {
+      if (updateState?.status !== 'installing') return;
+      updateState.percent = percent;
+      showUpdateProgress();
+    });
+  } catch (e) {
+    updateState = { ...found, installError: asError(e) };
+  }
+  renderUpdateBox();
+}
+
+/** Moves the progress bar along without redrawing, so the button keeps focus. */
+function showUpdateProgress() {
+  const bar = document.getElementById('update-progress');
+  if (bar) bar.value = updateState.percent ?? 0;
+  const label = document.querySelector('#update-install span');
+  if (label) label.textContent = (updateState.percent ?? 0) >= 100 ? 'Installing…' : 'Downloading…';
+}
+
+/** Redraws the update part of About. If a button in it had focus, its replacement gets focus. */
+function renderUpdateBox() {
+  const box = document.getElementById('update-box');
+  if (!box) return;
+  const hadFocus = box.contains(document.activeElement);
+  box.replaceChildren(...updateBoxContent().filter(Boolean));
+  if (hadFocus) (box.querySelector('#update-install') ?? box.querySelector('#update-check'))?.focus();
+}
+
+function updateBoxContent() {
+  const u = updateState ?? { status: 'checking' };
+  const line = (glyph, text, cls = '') => h('p', { class: `update-line ${cls}`.trim() }, icon(glyph, 14), h('span', {}, text));
+  // Busy buttons are aria-disabled rather than disabled, so they keep keyboard focus.
+  const checkNow = h('button', {
+    id: 'update-check',
+    type: 'button',
+    class: 'link-btn',
+    'aria-disabled': u.status === 'checking' ? 'true' : null,
+    onClick: () => checkForUpdate(),
+  }, 'Check now');
+  switch (u.status) {
+    case 'checking':
+      return [h('div', { class: 'update-head' }, line('refresh', 'Checking for a newer version…', 'quiet'), checkNow)];
+    case 'upToDate':
+      return [h('div', { class: 'update-head' }, line('check', 'Lamplighter is up to date.'), checkNow)];
+    case 'off':
+      return [line('wrench', 'Your own build: update it by building again.', 'quiet')];
+    case 'error':
+      return [h('div', { class: 'update-head' }, line('alert', errorText(u.error), 'problem'), checkNow)];
+    default: {
+      const installing = u.status === 'installing';
+      const published = publishedOn(u.date);
+      const install = h('button', {
+        id: 'update-install',
+        type: 'button',
+        class: 'primary-btn small',
+        'aria-disabled': installing ? 'true' : null,
+        onClick: () => installUpdate(),
+      }, h('span', {}, installing ? ((u.percent ?? 0) >= 100 ? 'Installing…' : 'Downloading…') : 'Install and restart'));
+      return [
+        h('div', { class: 'update-head' }, line('upCircle', `Version ${u.version} is available`, 'found'), install),
+        published ? h('p', { class: 'update-detail' }, `Published ${published}`) : null,
+        u.notes ? h('p', { class: 'update-notes' }, u.notes) : null,
+        installing ? h('progress', { id: 'update-progress', max: 100, value: u.percent ?? 0, 'aria-label': 'Download progress' }) : null,
+        u.installError ? h('p', { class: 'update-line problem' }, icon('alert', 14), h('span', {}, errorText(u.installError))) : null,
+      ];
+    }
+  }
+}
+
+/** The background check found a newer version (once per version). */
+function updateFound(found) {
+  if (updateState?.status === 'installing') return;
+  updateState = found;
+  renderUpdateBox();
+  if (!settingsDialog) toast(`Lamplighter ${found.version} is available.`, { label: 'Details', onClick: () => openSettings() });
+}
+
 // ---------- Settings ----------
 
 const isMacLook = () => document.documentElement.dataset.platform !== 'windows';
@@ -3847,6 +3960,7 @@ function openSettings() {
           h('span', { id: 'about-version' }, `Version ${info.version ?? 'unknown'}`),
           h('span', {}, info.localEnabled ? 'Azure and the Local tab' : 'Azure only')),
         copy,
+        h('div', { id: 'update-box', class: 'update-box', 'aria-live': 'polite' }, updateBoxContent()),
         h('p', { class: 'about-credit' },
           h('span', {}, 'Made by Chad Holden.'),
           h('span', {}, 'Released under the MIT License.')))),
@@ -3860,6 +3974,8 @@ function openSettings() {
   settingsDialog = dialog;
   dialog.showModal();
   dialog.querySelector('input:checked')?.focus();
+  // A version the background check found is still current: installing checks again anyway.
+  if (!['available', 'installing', 'off'].includes(updateState?.status)) checkForUpdate();
 }
 
 function applyLook(look) {
@@ -3927,6 +4043,7 @@ async function start() {
   render();
   api.onOpenSettings(() => openSettings());
   api.onAlertOpen((target) => openFromAlert(target)).catch((e) => console.error(e));
+  api.onUpdateAvailable((found) => updateFound(found));
   // ⌘, on a Mac and Ctrl+, on Windows, as in most apps.
   document.addEventListener('keydown', (e) => {
     if (e.key === ',' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
