@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-03)
 
-- **Local tab on Windows:** the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](docs/GUIDE.md#setting-it-up-on-windows).
+- **Updating from 0.2.0:** the first version 0.2.0 can install by itself. **Settings → About** offers it, with **Install and restart**. The downloads are otherwise the same as 0.2.0, since the Local tab is only in your own build.
+- **Local tab on Windows:** in your own build with the Local tab, the SSH servers tab works on Windows too, with Windows' own OpenSSH Client, and it only shows when there's a `hosts.conf` in your `.ssh` folder. **Settings → SSH opens in** chooses the terminal: Ghostty, iTerm2 or Terminal on a Mac, or Windows Terminal or a console window on Windows. **SSH** now runs `ssh <server>` instead of the `s` command. Cards also say when ssh doesn't know a server's name, has an option it doesn't understand, or won't use a key file others can read. See [Setting it up on Windows](docs/GUIDE.md#setting-it-up-on-windows).
 
 ## 0.2.0 (2026-12-03)
 
