@@ -9,7 +9,7 @@ Releases are built by GitHub Actions, not on your own computer. Pushing a versio
 - The update is downloaded over HTTPS and installed only if its signature matches the public key built into Lamplighter, and the version inside the signature is the one announced, so an older release can't be passed off as a newer one.
 - **Mac:** the new version replaces the app where it is, and Lamplighter restarts. If your account can't change that folder (a standard account with Lamplighter in Applications), macOS asks for an administrator's password.
 - **Windows:** the installer runs with only a progress bar, closes Lamplighter and opens the new version.
-- **Your own build with the Local tab** (`npm run build:full`) never updates itself, because the published builds don't have the Local tab. Settings says so. Development builds (`npm run dev`) don't check by themselves, though **Check now** works.
+- **Only published builds update.** The release workflow sets `LAMPLIGHTER_PUBLISHED=1` when it compiles Lamplighter, and that's what turns updates on. Nothing else sets it, so your own build (`npm run build`, `npm run build:full` or `npm run dev`) never updates itself and is never replaced by a published one. Settings says so. To try **Check now** in development, run `LAMPLIGHTER_PUBLISHED=1 npm run dev`; development builds still don't check by themselves.
 
 ## Once: the signing key
 
@@ -47,7 +47,7 @@ A local `npm run build` doesn't make update files, so it doesn't need the key. T
    git tag v0.2.0 && git push origin main v0.2.0
    ```
 
-4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions, then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms. If that fails, re-run the failed build job.
+4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions, then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, both with the Local tab, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms. If that fails, re-run the failed build job.
 5. Open the draft under **Releases**, try the installers if you like, edit the notes, and **Publish release**. Installed copies offer it at their next check.
 
 The builds aren't code-signed yet, so first installs still meet Gatekeeper's "Open Anyway" and SmartScreen's "Run anyway". Updates don't, and they don't need code signing. `release.yml` has commented-out places for an Apple Developer ID with notarisation, and for Windows signing with Azure Trusted Signing.

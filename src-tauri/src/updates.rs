@@ -6,8 +6,9 @@
 //! inside that signature is the one announced. The download is over HTTPS with certificate
 //! checks on (rustls).
 //!
-//! A build made with `--features local` never updates itself: the published builds have no
-//! Local tab, so installing one would take it away.
+//! Only the published builds update themselves. The release workflow sets
+//! `LAMPLIGHTER_PUBLISHED=1` when it compiles them, and nothing else does, so a build you make
+//! yourself (with the Local tab or without) is never replaced by a published one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,8 +19,16 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::error::{AppError, ErrorKind};
 
-/// Whether this build takes updates.
-pub const ENABLED: bool = !cfg!(feature = "local");
+/// Whether this build takes updates: only when it was compiled with `LAMPLIGHTER_PUBLISHED=1`.
+pub const ENABLED: bool = published(option_env!("LAMPLIGHTER_PUBLISHED"));
+
+/// The release workflow's mark: exactly "1". Unset, empty or anything else is your own build.
+const fn published(flag: Option<&str>) -> bool {
+    match flag {
+        Some(value) => matches!(value.as_bytes(), [b'1']),
+        None => false,
+    }
+}
 
 /// Sent to the page when the background check finds a version it hasn't announced yet.
 const AVAILABLE_EVENT: &str = "update-available";
@@ -41,7 +50,7 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 pub enum Status {
     UpToDate,
     Available,
-    /// This build doesn't update itself (it has the Local tab).
+    /// This build doesn't update itself (it isn't a published build).
     Off,
 }
 
@@ -156,7 +165,7 @@ async fn install_inner(app: &AppHandle, current: &str) -> Result<UpdateStatus, A
 }
 
 /// Checks about 15 seconds after start-up, then every 6 hours, and tells the page about each
-/// newer version once. Development builds and builds with the Local tab don't check by themselves.
+/// newer version once. Only published builds check by themselves, and not in development.
 pub fn start(app: &AppHandle) {
     if !ENABLED || cfg!(debug_assertions) {
         return;
@@ -227,6 +236,14 @@ mod tests {
         };
         let v = serde_json::to_value(found).unwrap();
         assert_eq!((v["status"].as_str(), v["version"].as_str(), v["notes"].as_str()), (Some("available"), Some("0.2.0"), Some("Updates.")));
+    }
+
+    #[test]
+    fn only_the_release_mark_turns_updates_on() {
+        assert!(published(Some("1")));
+        for own in [None, Some(""), Some("0"), Some("true"), Some("11"), Some(" 1")] {
+            assert!(!published(own), "{own:?}");
+        }
     }
 
     #[test]

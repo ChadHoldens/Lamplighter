@@ -224,7 +224,7 @@ const PREVIEW_UPDATE = {
   notes: 'Lamplighter now updates itself: Settings → About says when a newer version is out.\nBuilds are published on GitHub Releases.',
 };
 
-/** { status: 'upToDate' | 'available' | 'off', current, version?, date?, notes? }; 'off' in a build with the Local tab. */
+/** { status: 'upToDate' | 'available' | 'off', current, version?, date?, notes? }; 'off' in your own build (only published builds update). */
 export async function checkForUpdate() {
   if (isApp) return call('check_for_update');
   await pause(500);

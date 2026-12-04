@@ -32,9 +32,9 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Tests (Azure only, as published)
+      - name: Tests (Azure only)
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       # The Local tab (SSH servers), on both: on Windows this also runs ssh.exe the way checks do.
-      - name: Tests (with the Local tab)
+      - name: Tests (with the Local tab, as published)
         run: cargo test --manifest-path src-tauri/Cargo.toml --features local

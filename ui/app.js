@@ -3866,7 +3866,7 @@ function updateBoxContent() {
     case 'upToDate':
       return [h('div', { class: 'update-head' }, line('check', 'Lamplighter is up to date.'), checkNow)];
     case 'off':
-      return [line('wrench', 'Your own build: update it by building again.', 'quiet')];
+      return [line('wrench', 'Your own build doesn’t update itself. Build it again, or install the published version from GitHub Releases.', 'quiet')];
     case 'error':
       return [h('div', { class: 'update-head' }, line('alert', errorText(u.error), 'problem'), checkNow)];
     default: {
