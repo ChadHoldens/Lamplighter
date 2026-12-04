@@ -73,6 +73,13 @@ jobs:
             if (wrong.length) process.exit(1);
           '
 
+      # This version's CHANGELOG.md notes, as plain text, for latest.json: Settings → About shows
+      # them to people offered the update. Fails if the changelog has no heading for the version.
+      - name: Notes for the updater
+        id: notes
+        shell: bash
+        run: node .github/scripts/update-notes.mjs "$GITHUB_REF_NAME"
+
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
@@ -114,6 +121,8 @@ jobs:
           # AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         with:
           releaseId: ${{ needs.draft.outputs.id }}
+          # With releaseId set, this is only latest.json's notes; the release page keeps its own.
+          releaseBody: ${{ steps.notes.outputs.text }}
           updaterJsonPreferNsis: true
           # tauri.release.conf.json turns on the signed update files (only CI has the key).
           args: --target ${{ matrix.target }} --features local --config src-tauri/tauri.release.conf.json
@@ -137,6 +146,7 @@ jobs:
             const tag = process.env.GITHUB_REF_NAME;
             const problems = [];
             if (`v${feed.version}`.replace(/^vv/, "v") !== tag) problems.push(`version ${feed.version} isn\x27t ${tag}`);
+            if (!feed.notes?.trim()) problems.push("it has no notes for Settings → About");
             for (const platform of ["darwin-aarch64", "windows-x86_64"]) {
               const p = feed.platforms?.[platform];
               if (!p?.url || !p?.signature) problems.push(`${platform} is missing its download or signature`);

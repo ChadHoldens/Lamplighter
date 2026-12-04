@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Local tab in the downloads:** the Mac and Windows builds on GitHub Releases now include the SSH servers tab. It stays hidden until there's a `hosts.conf` in your `.ssh` folder, so without one Lamplighter looks as it did. Only these published builds update themselves: a build you make yourself, with the Local tab or without, never does, so it's never replaced by a published one.
+- **Update notes:** when Lamplighter offers a new version, **Settings → About** shows what's new in it, taken from this changelog. Until now it showed only the version and its date.
 
 ## 0.2.1 (2026-12-03)
 
