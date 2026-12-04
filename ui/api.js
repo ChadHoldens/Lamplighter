@@ -193,3 +193,52 @@ export function onOpenSettings(handler) {
 export function onCheckNow(handler) {
   if (isApp) tauri.event.listen('check-now', handler);
 }
+
+// ---------- Updates ----------
+// The preview is up to date. Open it with ?update in the address to pretend a newer version is
+// out: Settings → About offers it, and the "available" toast appears after a few seconds.
+
+const previewWantsUpdate = !isApp && new URLSearchParams(globalThis.location?.search ?? '').has('update');
+let previewInstalled = false;
+const PREVIEW_UPDATE = {
+  status: 'available',
+  current: '0.1.9',
+  version: '0.2.0',
+  date: '2026-12-10T15:00:00+00:00',
+  notes: 'Lamplighter now updates itself: Settings → About says when a newer version is out.\nBuilds are published on GitHub Releases.',
+};
+
+/** { status: 'upToDate' | 'available' | 'off', current, version?, date?, notes? }; 'off' in a build with the Local tab. */
+export async function checkForUpdate() {
+  if (isApp) return call('check_for_update');
+  await pause(500);
+  if (previewWantsUpdate && !previewInstalled) return PREVIEW_UPDATE;
+  return { status: 'upToDate', current: previewInstalled ? PREVIEW_UPDATE.version : '0.1.9' };
+}
+
+/**
+ * Downloads, verifies and installs the newer version, then Lamplighter restarts into it, so
+ * this resolves only if there was nothing to install. `onProgress` gets 0 to 100.
+ */
+export async function installUpdate(onProgress) {
+  if (isApp) {
+    const unlisten = await tauri.event.listen('update-progress', (e) => onProgress(e.payload));
+    try {
+      return await call('install_update');
+    } finally {
+      unlisten();
+    }
+  }
+  for (let percent = 0; percent <= 100; percent += 10) {
+    onProgress(percent);
+    await pause(150);
+  }
+  previewInstalled = true;
+  return { status: 'upToDate', current: PREVIEW_UPDATE.version };
+}
+
+/** The background check found a newer version: once per version, a few seconds after start-up at the earliest. */
+export function onUpdateAvailable(handler) {
+  if (isApp) tauri.event.listen('update-available', (e) => handler(e.payload));
+  else if (previewWantsUpdate) setTimeout(() => handler(PREVIEW_UPDATE), 3000);
+}

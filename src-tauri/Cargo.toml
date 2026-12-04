@@ -31,6 +31,7 @@ tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-ut
 futures = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+tauri-plugin-updater = "2"
 
 # Alerts on a Mac: Apple's UserNotifications framework, through the same objc2 bindings Tauri uses.
 [target.'cfg(target_os = "macos")'.dependencies]
