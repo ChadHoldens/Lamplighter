@@ -40,15 +40,15 @@ A local `npm run build` doesn't make update files, so it doesn't need the key. T
    ```
 
    Then edit the other two by hand, and run `cargo check --manifest-path src-tauri/Cargo.toml` to update `Cargo.lock`.
-2. Move the changelog's **Unreleased** notes under a heading for the new version, and commit.
+2. Move the changelog's **Unreleased** notes under a heading for the new version, such as `## 0.2.0 (2026-12-03)`, and commit. Those notes are what **Settings → About** shows people offered the update, as plain text: links keep only their words, and a "See [the guide](…)." sentence is left out.
 3. Tag the commit and push both:
 
    ```bash
    git tag v0.2.0 && git push origin main v0.2.0
    ```
 
-4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions, then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, both with the Local tab, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms. If that fails, re-run the failed build job.
-5. Open the draft under **Releases**, try the installers if you like, edit the notes, and **Publish release**. Installed copies offer it at their next check.
+4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions and that the changelog has notes for it (`.github/scripts/update-notes.mjs`), then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, both with the Local tab, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms and the notes. If that fails, re-run the failed build job.
+5. Open the draft under **Releases**, try the installers if you like, edit the notes, and **Publish release**. Installed copies offer it at their next check. Editing the release page's notes doesn't change the ones in `latest.json`.
 
 The builds aren't code-signed yet, so first installs still meet Gatekeeper's "Open Anyway" and SmartScreen's "Run anyway". Updates don't, and they don't need code signing. `release.yml` has commented-out places for an Apple Developer ID with notarisation, and for Windows signing with Azure Trusted Signing.
 
