@@ -1,0 +1,194 @@
+// The bridge to the Rust side. Opened outside the app (npm run preview), it serves
+// made-up sample data instead, so the design can be checked in a plain browser.
+import { SAMPLE_TENANTS, sampleSnapshot, sampleLogs, sampleKql, sampleKqlStarter, sampleFlow, sampleIdentity, SAMPLE_SERVERS, sampleServerHealth, SAMPLE_ACTION_LINES, SAMPLE_ACTION_RESULTS, sampleActivity } from './sample-data.js';
+
+const tauri = window.__TAURI__;
+export const isApp = Boolean(tauri?.core?.invoke);
+
+const call = (command, args) => tauri.core.invoke(command, args);
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function appInfo() {
+  return isApp ? call('app_info') : { version: 'preview', localEnabled: true };
+}
+
+/** "system", "light" or "dark": also sets the window's own title bar (and Windows 11's Mica tint). */
+export function setAppearance(theme) {
+  if (isApp) call('set_appearance', { theme }).catch(() => {});
+}
+
+export async function tenants() {
+  return isApp ? call('azure_tenants') : SAMPLE_TENANTS;
+}
+
+export async function check(tenantId) {
+  if (isApp) return call('azure_check', { tenantId });
+  await pause(700);
+  return sampleSnapshot(tenantId);
+}
+
+export async function openLink(tenantId, resource, link) {
+  if (!isApp) return;
+  return call('open_link', { tenantId, resourceId: resource.id, link, address: resource.address ?? null });
+}
+
+/** One app's sign-in, managed identities, API permissions, Azure roles and B2C registrations (read when the app is opened). */
+export async function appIdentity(tenantId, siteId, chosen = null, refresh = false) {
+  if (isApp) return call('app_identity', { tenantId, siteId, chosen, refresh });
+  await pause(500);
+  return sampleIdentity(siteId, chosen);
+}
+
+/** Opens one Key Vault secret, key or certificate in the Azure portal (only items the last check listed). */
+export async function openVaultItem(tenantId, vaultId, item) {
+  if (!isApp) return;
+  return call('open_vault_item', { tenantId, vaultId, kind: item.kind, name: item.name });
+}
+
+/** Searches one Application Insights resource. `query` holds choices only; Rust builds the KQL. */
+export async function searchLogs(tenantId, sourceId, query) {
+  if (isApp) return call('search_logs', { tenantId, sourceId, query });
+  await pause(500);
+  return sampleLogs(sourceId, query);
+}
+
+/** Runs a KQL query the person wrote on one resource, read-only, with their access. `range` is 1h, 24h, 7d or 30d. */
+export async function runKql(tenantId, sourceId, query, range) {
+  if (isApp) return call('run_kql', { tenantId, sourceId, query, range });
+  await pause(700);
+  return sampleKql(sourceId, query);
+}
+
+/** A readable query for the filters' choices, to start the KQL editor from. Nothing is sent to Azure. */
+export async function kqlStarter(query) {
+  if (isApp) return call('kql_starter', { query });
+  return sampleKqlStarter(query);
+}
+
+/** Everything recorded for the request(s) a correlation ID belongs to. No `sourceId` searches every readable resource. */
+export async function searchCorrelation(tenantId, correlationId, range, sourceId) {
+  if (isApp) return call('search_correlation', { tenantId, correlationId, range, sourceId: sourceId ?? null });
+  await pause(600);
+  return sampleFlow(correlationId);
+}
+
+/** Restart, stop or start a site or slot. In the preview it just pretends. */
+export async function siteAction(tenantId, resourceId, action) {
+  if (isApp) return call('site_action', { tenantId, resourceId, action });
+  await pause(900);
+}
+
+// Display names. The app keeps them in its own app-data folder; the preview uses localStorage.
+const PREVIEW_NAMES = 'lamplighter.preview.nicknames';
+
+function previewNames() {
+  try {
+    return JSON.parse(localStorage.getItem(PREVIEW_NAMES)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export async function nicknames() {
+  return isApp ? call('get_nicknames') : previewNames();
+}
+
+export async function setNickname(resourceId, name) {
+  if (isApp) return call('set_nickname', { resourceId, name });
+  const names = previewNames();
+  const clean = (name ?? '').trim().slice(0, 80);
+  if (clean) names[resourceId.toLowerCase()] = clean;
+  else delete names[resourceId.toLowerCase()];
+  try {
+    localStorage.setItem(PREVIEW_NAMES, JSON.stringify(names));
+  } catch {
+    /* preview only */
+  }
+  return names;
+}
+
+// ---------- Local tab (SSH servers; only in builds made with --features local) ----------
+
+export async function localServers() {
+  return isApp ? call('local_servers') : SAMPLE_SERVERS;
+}
+
+export async function localCheck(alias) {
+  if (isApp) return call('local_check', { alias });
+  await pause(400 + Math.random() * 900);
+  return sampleServerHealth(alias);
+}
+
+const outputHandlers = [];
+
+/** Runs a maintenance action; its output arrives through onLocalOutput as it happens. */
+export async function localAction(alias, action) {
+  if (isApp) return call('local_action', { alias, action });
+  for (const text of SAMPLE_ACTION_LINES[action] ?? ['Done.']) {
+    await pause(350);
+    outputHandlers.forEach((fn) => fn({ alias, text }));
+  }
+  const result = { ok: true, summary: action === 'reboot' ? 'Restarted' : 'Finished', detail: null, licence: null, ...SAMPLE_ACTION_RESULTS[action] };
+  previewRuns.unshift({ alias, at: new Date().toISOString(), action, ok: result.ok });
+  return result;
+}
+
+/** In the preview, what's been run this session, shown in Recent activity. */
+const previewRuns = [];
+
+/** A server's last few commands, from ~/Library/Logs/Lamplighter (shared with Lamplighter for Mac). */
+export async function localActivity(alias) {
+  if (isApp) return call('local_activity', { alias });
+  await pause(200);
+  return sampleActivity(alias, previewRuns.filter((r) => r.alias === alias));
+}
+
+/** Opens one run's saved output (a file name from localActivity). */
+export async function localOpenLog(file) {
+  if (isApp) return call('local_open_log', { file });
+}
+
+/** Shows ~/Library/Logs/Lamplighter in Finder. */
+export async function localShowLogs() {
+  if (isApp) return call('local_show_logs');
+}
+
+export function onLocalOutput(handler) {
+  if (isApp) tauri.event.listen('local-output', (e) => handler(e.payload));
+  else outputHandlers.push(handler);
+}
+
+export async function localConnect(alias) {
+  if (isApp) return call('local_connect', { alias });
+}
+
+/**
+ * Shows a desktop alert (a Mac notification or a Windows toast). `target` comes back through
+ * onAlertOpen if it's clicked. Resolves to "shown", "blocked" (the system has Lamplighter's
+ * alerts turned off) or "unavailable"; in the browser preview, always "preview".
+ */
+export async function showAlert(title, body, target) {
+  if (isApp) return call('show_alert', { title, body, target });
+  return 'preview';
+}
+
+/** Each clicked alert's target, including one clicked before the page had loaded. */
+export async function onAlertOpen(handler) {
+  if (!isApp) return;
+  await tauri.event.listen('alert-open', (e) => handler(e.payload));
+  const early = await call('take_alert_target');
+  if (early) handler(early);
+}
+
+export function setAttention(count) {
+  if (isApp) call('set_attention', { count }).catch(() => {});
+}
+
+/** The tray menu's Settings item. */
+export function onOpenSettings(handler) {
+  if (isApp) tauri.event.listen('open-settings', handler);
+}
+
+export function onCheckNow(handler) {
+  if (isApp) tauri.event.listen('check-now', handler);
+}

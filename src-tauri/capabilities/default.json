@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the main window's page may call. App commands are listed in lib.rs; nothing here lets the page open URLs or run programs itself.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

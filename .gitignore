@@ -1,0 +1,10 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+# Desktop only: the icon generator also makes Android and iOS sets.
+src-tauri/icons/android/
+src-tauri/icons/ios/
+.DS_Store
+*.log
+# Claude Code worktrees
+.claude/worktrees/

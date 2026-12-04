@@ -1,0 +1,67 @@
+[package]
+name = "lamplighter"
+version = "0.1.9"
+description = "Health checks for Azure resources and SSH servers"
+license = "MIT"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "lamplighter_lib"
+crate-type = ["rlib"]
+
+[features]
+default = []
+# The Local (SSH servers) tab. Only your own build turns this on:
+#   npm run dev:full  /  npm run build:full
+# A build without it has no SSH code and no Local tab at all.
+local = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# rustls keeps TLS certificate verification on, with the same behaviour on Mac and Windows.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["process", "time", "sync", "macros", "io-util", "net"] }
+futures = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Alerts on a Mac: Apple's UserNotifications framework, through the same objc2 bindings Tauri uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "bitflags",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows 11's Mica window backdrop (the same crate Tauri itself uses for window effects).
+window-vibrancy = "0.8"
+# Alerts on Windows: toasts, from the crate Tauri's own notification plugin uses.
+tauri-winrt-notification = "0.8"
+# To tell whether Windows has toasts turned off for Lamplighter (the version that crate uses).
+windows = { version = "0.62", features = ["UI_Notifications"] }
+# Launching Lamplighter again (from the Start menu, or an alert in the notification centre)
+# shows the copy that's already running instead of starting a second one.
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
