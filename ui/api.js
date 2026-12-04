@@ -9,7 +9,8 @@ const call = (command, args) => tauri.core.invoke(command, args);
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function appInfo() {
-  return isApp ? call('app_info') : { version: 'preview', localEnabled: true };
+  // For screenshots of the Azure-only build, the preview takes ?local=0.
+  return isApp ? call('app_info') : { version: 'preview', localEnabled: new URLSearchParams(location.search).get('local') !== '0' };
 }
 
 /** "system", "light" or "dark": also sets the window's own title bar (and Windows 11's Mica tint). */
