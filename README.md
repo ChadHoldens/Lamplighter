@@ -81,7 +81,7 @@ Lamplighter finds every App Service, Function App, App Service plan, SQL Managed
 
 The installers are under **Releases**, on the right of this page.
 
-| | |
+| System | Installing it |
 |---|---|
 | **macOS**<br><sub>Apple silicon</sub> | Open the download and drag **Lamplighter** into Applications. It isn't notarised yet, so the first time, macOS blocks it: open *System Settings → Privacy & Security* and choose **Open Anyway**. |
 | **Windows**<br><sub>10 and 11</sub> | Run the setup `.exe`. It installs for your account only, so it needs no admin rights. It isn't signed yet, so SmartScreen asks first: choose *More info → Run anyway*. |
@@ -145,7 +145,7 @@ Choose the appearance, the card layout, and whether to get an alert for every ne
 - **Your own sign-in.** You see only what Azure lets your account read. Lamplighter has no login of its own and stores no credentials: it asks the Azure CLI for a short-lived token and keeps it in memory.
 - **Reader is enough** for every check. Key Vault dates also need a data-plane role such as **Key Vault Reader**, which can't see secret values. Restart, Stop and Start need **Website Contributor** on the app.
 - **Secrets are never read.** Key Vault and Microsoft Graph are only asked for lists, which carry names and dates but no values.
-- **Nothing leaves your computer** except the calls to Azure. Log text and search results stay in the window, and your own names for resources are kept on your computer.
+- **What you find stays with you.** Log text and search results stay in the window and aren't saved, and your own names for resources are kept only on your computer.
 
 More in the [guide](docs/GUIDE.md#who-sees-what).
 
