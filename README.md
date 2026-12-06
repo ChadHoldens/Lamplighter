@@ -83,7 +83,7 @@ The installers are under **Releases**, on the right of this page.
 
 | System | Installing it |
 |---|---|
-| **macOS**<br><sub>Apple silicon</sub> | Open the download and drag **Lamplighter** into Applications. It isn't notarised yet, so the first time, macOS blocks it: open *System Settings → Privacy & Security* and choose **Open Anyway**. |
+| **macOS**<br><sub>Apple silicon</sub> | Open the download and drag **Lamplighter** into Applications. It's signed and notarised by Apple, so the first time, macOS just asks whether to open an app from the internet: choose **Open**. |
 | **Windows**<br><sub>10 and 11</sub> | Run the setup `.exe`. It installs for your account only, so it needs no admin rights. It isn't signed yet, so SmartScreen asks first: choose *More info → Run anyway*. |
 
 Lamplighter signs in through the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), so install that and run `az login` first. On a Windows PC without admin rights, use Microsoft's ZIP package of the CLI; the [guide](docs/GUIDE.md#windows) explains how.
