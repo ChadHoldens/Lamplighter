@@ -93,7 +93,10 @@ export function setUpTips() {
     if (el) show(el);
     else hide();
   });
-  document.addEventListener('pointerleave', hide);
+  // Out of the window altogether (nothing under the pointer any more).
+  document.addEventListener('pointerout', (e) => {
+    if (!e.relatedTarget) hide();
+  });
   document.addEventListener('focusin', (e) => {
     const el = tipOf(e.target);
     if (el && el === e.target && el.matches(':focus-visible')) show(el);
