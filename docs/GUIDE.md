@@ -2,7 +2,7 @@
 
 Everything Lamplighter does, in detail. For an overview, see the [README](../README.md); for what changed in each version, the [changelog](../CHANGELOG.md).
 
-**Contents:** [Who sees what](#who-sees-what) · [Restart, stop and start](#restart-stop-and-start) · [Log Search](#log-search) · [KQL](#kql) · [Find a request by ID](#find-a-request-by-id-request-flow) · [Local tab](#local-tab-ssh-servers) · [Subscriptions](#subscriptions) · [Grid or card list](#grid-or-card-list) · [Key Vault items](#key-vault-items) · [Identity and permissions](#identity-and-permissions-app-services-and-function-apps) · [Your own names](#your-own-names) · [Alerts](#alerts) · [Settings and version](#settings-and-version) · [Looks](#looks-mac-and-windows-light-and-dark) · [Running it](#running-it) · [Windows](#windows) · [What it checks](#what-it-checks) · [Code layout](#code-layout) · [Next](#next)
+**Contents:** [Who sees what](#who-sees-what) · [Restart, stop and start](#restart-stop-and-start) · [Log Search](#log-search) · [KQL](#kql) · [Find a request by ID](#find-a-request-by-id-request-flow) · [Local tab](#local-tab-ssh-servers) · [Subscriptions](#subscriptions) · [Grid or card list](#grid-or-card-list) · [Key Vault items](#key-vault-items) · [Identity and permissions](#identity-and-permissions-app-services-and-function-apps) · [Your own names](#your-own-names) · [Watch list](#watch-list) · [Limits](#limits) · [Quick start-up](#quick-start-up) · [Diagnose and solve problems](#diagnose-and-solve-problems) · [Keyboard](#keyboard) · [Alerts](#alerts) · [Settings and version](#settings-and-version) · [Looks](#looks-mac-and-windows-light-and-dark) · [Running it](#running-it) · [Windows](#windows) · [What it checks](#what-it-checks) · [Code layout](#code-layout) · [Next](#next)
 
 ## Who sees what
 
@@ -13,6 +13,7 @@ Access comes from each person's own credentials, never from the app:
 | **Azure** | Each person signs in with their own `az login`. They see only what Azure RBAC lets their account read, and the account picker lists only tenants their account belongs to. The app has no login of its own and stores no credentials; it asks the Azure CLI for a short-lived token and keeps it in memory. |
 | **Local (SSH servers)** | Read from the `hosts.conf` in that person's own `.ssh` folder, on a Mac or on Windows, and checked with their own SSH keys. Nothing about the servers is in the app or the installer, and without that file the tab doesn't show. |
 | **Display names** | Your own names for resources live in Lamplighter's app-data folder on your computer (`nicknames.json`). Nobody else sees them, and Azure keeps its own names. |
+| **Watch list, limits and the last check** | Also kept only in that folder: your watch lists (`watch.json`), your limits (`limits.json`), and the last check of each account with the account list (`cache/`), so the window can show them the moment it opens. See [Quick start-up](#quick-start-up). |
 | **Builds** | The published builds on GitHub Releases, Mac and Windows, have the Local tab, and so does a build made with `--features local` (`npm run build:full`). Either way the tab only shows once `hosts.conf` exists, so someone without one sees only Azure. `npm run build` makes an Azure-only app with no SSH code in it. |
 
 **Azure permissions:** Reader on a subscription is enough for every check, metrics included. Key Vault expiry dates also need a data-plane role on each vault; **Key Vault Reader** is enough, and it can't see secret values. Where that's missing, or a vault's firewall blocks the computer, the vault's card says so and the rest of the check carries on. Restart, Stop and Start need **Website Contributor** (or Contributor) on the app or its resource group; without it, Azure refuses and Lamplighter says so.
@@ -153,6 +154,53 @@ Open an app and its detail panel shows who it runs as and what it may do. Lampli
 
 The pencil next to a resource's name lets you call it something clearer, for example "Tuition API (prod)" for `x100-tuit-api-cc`. Cards, search, sorting and the plan and slot lists all use your name, and the detail panel still shows the Azure name. Leave the field blank to go back to the Azure name.
 
+## Watch list
+
+**Watch List** (under Tools in the sidebar) chooses what Lamplighter checks in each Azure account.
+
+- **Everything, Plus This List** (the default): every App Service, Function App, plan, SQL managed instance, Logic App, Data Factory and Key Vault you can see is checked, and the list adds anything else.
+- **Only This List:** only what's on the list is checked. App registrations you own are always checked.
+- **Adding:** type part of a resource group, a type or a name, for example `rg-data`, `storage` or `redis`. Lamplighter searches every subscription in the account with your own access and offers resource groups, types (with how many of each, per subscription) and single resources, each with **Add**. Types can be found in words ("storage account", "Cosmos") as well as by their Azure name.
+- **What gets a card:** a resource group brings in everything in it, except alert rules, dashboards and similar items that have no health of their own (adding their type, or the resource itself, still works). A site's deployment slots come with the site. Types Lamplighter has no checks for get an **Other Resources** card with what Azure Resource Health says about them, where they are, and a link to the portal.
+- **When it applies:** a change is checked a moment after you make it, so several quick changes make one check. Resources a change brings in remember their current problems rather than alerting about them.
+- **Limits:** up to 200 entries per account, and up to 500 resources of other types are shown. Each account has its own list, kept on your computer.
+- **Removing:** **Remove** on an entry takes it off straight away, and the message that says so has **Undo**.
+
+## Limits
+
+**Settings → Limits** sets when a card needs attention (orange) or is urgent (red):
+
+| | Lamplighter's default |
+|---|---|
+| CPU, memory, storage | 80% needs attention, 90% urgent |
+| Server errors (HTTP 5xx in 24 hours) | 100 needs attention, never urgent (leave Urgent blank for never) |
+| Expiry of secrets, keys and certificates | 30 days before needs attention, 7 days before urgent |
+
+- **One resource:** an App Service Plan (CPU and memory), an App Service or Function App (server errors) and a SQL managed instance (CPU and storage) can have their own, from **Change Limits…** in their detail panel. A limit set back to your default follows the default from then on; **Use your defaults** drops them all.
+- **At once:** changing a limit scores the last check again straight away, without asking Azure. If a check is running, it's scored again as soon as that check is done. What a new limit flags is remembered, not alerted, so lowering a limit doesn't set off a round of alerts.
+- **Checked:** limits are whole numbers from 1 to 100 (server errors up to 1,000,000; expiry up to 90 days), and Urgent is never easier to reach than Needs Attention. **Use Lamplighter's Defaults** goes back to the table above.
+
+## Quick start-up
+
+Lamplighter keeps the last check of each account, and the account list, on your computer. When it opens, or when you switch accounts, those cards show straight away while a fresh check runs:
+
+- **A loader on each card:** every card from last time shows a small spinner in place of its status dot until its fresh copy arrives. The cards Resource Graph can answer for come back first, then each app, plan, SQL managed instance and Key Vault as its own reads finish. The detail panel says "From last time" until then.
+- **Until the check lists the account:** Restart, Stop and Start, and the identity and permissions panel, wait for the fresh list, since Lamplighter only acts on what this session's check found. Log Search opens once the check has finished.
+- **What's kept:** the cards as they were shown (names, statuses, issues, numbers and dates). Key Vault item names are left out of the file; a vault's item list comes back with the fresh check. Nothing else from Azure is saved, and no tokens or secret values ever are.
+- **Faster checks:** the sign-ins for Key Vault, Microsoft Graph and Application Insights are fetched while Resource Graph answers, the queries run at the same time, and each app's settings and metrics are read together, ten resources at a time. The account list from `az` is reused for ten minutes; **Check All** reads it again.
+
+## Diagnose and solve problems
+
+Every Azure resource that has the portal's **Diagnose and solve problems** page gets a **Diagnose** button in its detail panel, which opens that page for it (certificates and app registrations don't have one). When a resource needs attention, **Diagnose** is on its card too, in place of the last button. The portal opens in your browser, signed in to the right directory, and Lamplighter checks the resource id before opening anything.
+
+## Keyboard
+
+- **Go to anything:** **⌘K** on a Mac, **Ctrl+K** on Windows (or the key badge in the search box) opens a box that finds any resource, server, view, account, subscription or command as you type: **Needs Attention**, **Log Search**, **Watch List**, **Check All**, **Settings**, an appearance, or a card by its name, your own name for it, its resource group or its type. Letters only have to come in order, so "tapi" finds tuition-api, and the letters that matched are underlined. The arrow keys move through the list, Return (Enter) goes there, and Esc closes it. With nothing typed, it lists the views and what needs attention.
+- **Search:** **/**, or **⌘F** (Ctrl+F), goes to the search box above the cards; Esc clears it.
+- **Cards:** the cards are one stop in the Tab order (the selected card, or the first). The arrow keys move between them, selecting each as they go: Left and Right in order, Up and Down to the card above or below. Home and End go to the first and last. Tab moves on to the selected card's buttons, then the detail panel.
+- **Menus:** the account and subscription menus open with the Down arrow, start on the one showing, and jump to an entry as you type its first letters.
+- **Settings:** **⌘,** (Ctrl+,). **Settings → General** lists these shortcuts.
+
 ## Alerts
 
 When a check finds a problem that wasn't there last time, Lamplighter shows a desktop alert: a notification on a Mac, a toast on Windows. It names the resource or server and the problem, then says what it means, anything else that's new on it, and where it is, for example:
@@ -166,7 +214,7 @@ Clicking it brings the window up on that resource or server, with its issues sho
 
 - **What counts as new:** a problem the last check didn't have, or one that went from Needs Attention to Down. Lamplighter remembers what each check found, per Azure account and for the Local tab, so problems that started while it was closed alert at the next check. The very first check only remembers, so you don't get an alert for everything that's already wrong.
 - **Not twice:** a problem keeps its identity when its wording changes ("expires in 5 days", then "in 4 days"), so it alerts once. One that clears and comes back within an hour isn't alerted again unless it got worse. A resource Lamplighter couldn't read this time keeps what it had, so it doesn't alert again once it can be read.
-- **Not for your own changes:** for ten minutes after you restart, stop or start something, or run a command on a server, its new issues don't alert.
+- **Not for your own changes:** for ten minutes after you restart, stop or start something, or run a command on a server, its new issues don't alert. Nor do problems that a new limit flags, or that a watch list change brings in: they're remembered instead.
 - **Several at once:** when more than three resources (or servers) have new problems in one check, they share one alert that lists the first two.
 - **Local tab:** a server that can't be reached gets an alert, keeping its other problems for when it's back. For **Only when down**, that and a website that isn't responding both count as down.
 - **Choosing:** **Settings → Alerts** offers **New issues** (the default), **Only when down**, or **Off**. **Send a test alert** shows one and says if the system has Lamplighter's alerts turned off.
@@ -179,9 +227,11 @@ Clicking it brings the window up on that resource or server, with its issues sho
 
 The gear at the right end of the toolbar opens **Settings**. So does **Settings…** in the tray (Windows) or menu bar (Mac) menu, and **Ctrl+,** on Windows or **⌘,** on a Mac.
 
-- **Appearance:** System, Light or Dark, as three tiles, the same choice as the toolbar menu.
-- **Cards:** a Grid | Card list toggle, the same choice as the switch above the cards.
+Its sections are listed on the left; the arrow keys move between them, and it opens on the one you used last.
+
+- **General:** **Appearance** (System, Light or Dark, as three tiles, the same choice as the toolbar menu), **Cards** (a Grid | Card list toggle, the same choice as the switch above the cards), **SSH opens in** when the Local tab has a choice of terminals, and the keyboard shortcuts.
 - **Alerts:** New issues, Only when down, or Off, and **Send a test alert**. See [Alerts](#alerts).
+- **Limits:** when CPU, memory, storage, server errors and expiry dates need attention or are urgent. See [Limits](#limits).
 - **About:** the version, whether the build is Azure only or has the Local tab, and that Lamplighter is made by Chad Holden and released under the MIT License. **Copy version** copies a line such as "Lamplighter 0.1.8 (Windows, Azure only)" to paste into a message when something goes wrong. Windows apps have no app menu with an About item, so this is where Windows shows the version. On a Mac, **Lamplighter → About Lamplighter** shows it too, with the same credit and licence.
 - **Updates:** published builds check GitHub Releases when they start and every six hours. A new version gets a notice at the bottom of the window, and stays marked **Update available** above the signed-in area at the bottom of the sidebar, on both tabs, until it's installed. Clicking that opens About at **Install and restart**. About shows the version, date and notes, with **Install and restart** and **Check now**. Only published builds update: your own build, with the Local tab or without, never updates itself, so it's never replaced by a published one. To move it onto updates, install the published version over it. How releases are made, and how updates are checked, is in [RELEASING.md](RELEASING.md).
 
@@ -191,6 +241,9 @@ The gear at the right end of the toolbar opens **Settings**. So does **Settings�
 - **Appearance.** The menu at the right of the toolbar, and **Settings**, offer **System** (the default), **Light** or **Dark**. System follows the OS setting and switches when the OS does. The choice is stored on that computer and also sets the window's own title bar (and Mica's tint on Windows).
 - **Scroll bars.** On Windows, every pane's scroll bar is slim and rounded, with no arrow buttons, and thickens under the pointer, as in Windows 11's own apps. The Mac keeps its native ones, which hide when you're not scrolling.
 - **Contrast.** Both looks, light and dark, meet WCAG 2.2 AA. Text is at least 4.5:1 (3:1 when large). Status dots, input and menu borders, and focus rings are at least 3:1. Colours come from the tokens at the top of `ui/styles.css`, so check new colours against every panel colour there. Mica on Windows 11 lets the desktop show through, so it hasn't been measured.
+- **Narrow windows.** Below 1,200 pixels wide, the sidebar becomes a rail of icons, each with its count on it and its name as a tooltip, so the cards keep their room.
+- **Motion.** A thin bar under the toolbar shows a check's progress. Cards slide to their new places as they re-sort, new ones fade in, and a card's status dot pops in when its check comes back. Colours ease from one state to the next. With Reduce Motion on (macOS Accessibility, or Windows' Animation effects off), nothing moves.
+- **Tooltips and messages.** Tooltips are Lamplighter's own: they appear after half a second (straight away when moving from one to the next), on keyboard focus too, and above dialogs. Messages at the bottom of the window stack, three at most, wait while the pointer is over them, and have a close button; removing something from the watch list, or a resource's own limits, has **Undo**.
 - **Checking the looks in a browser.** `npm run preview` shows a small Mac/Windows switch in the corner. You can also go straight to a look with `?platform=windows` or `?platform=mac`, optionally adding `&theme=light|dark|system`.
 
 ## Running it
@@ -248,11 +301,11 @@ Flex Consumption Function Apps don't publish HTTP metrics, so their cards show "
 
 **Secrets are never read.** Key Vault and Graph are only asked for *lists*, which carry names and dates but no values; Lamplighter never calls "get secret", and a client secret's hint is dropped as soon as it's parsed. Names appear in the window but aren't written to the log.
 
-One **Check All** runs:
+One **Check All** runs, mostly at the same time:
 
-- two Resource Graph queries (resources and Resource Health)
+- Resource Graph queries for resources, Resource Health and Application Insights, plus one for other types on your watch list
 - one read of Azure's runtime support dates
-- one settings read and one metrics read per App Service, Function App, Plan and SQL MI, eight at a time
+- one settings read and one metrics read per App Service, Function App, Plan and SQL MI, ten resources at a time, each card shown as soon as its reads finish
 
 It runs on open and every 15 minutes. **Check Now** in the menu bar or system tray runs it too. Closing the window keeps Lamplighter in the menu bar or tray.
 
@@ -275,6 +328,9 @@ src-tauri/src/
   azure/identity.rs   an app's sign-in, managed identities, Azure roles and API permissions
   azure/directory.rs  B2C directories: which registration is an app's API, what it offers and to whom
   nicknames.rs        your own display names, saved on this computer
+  limits.rs           your limits: defaults and per-resource, checked and saved on this computer
+  watch.rs            watch lists: rules, the Resource Graph query they add, and the search to build them
+  cache.rs            the last check and account list, kept for a quick start (no Key Vault item names)
   local/              the Local tab (only with --features local)
     hosts.rs          reads hosts.conf from your .ssh folder
     platform.rs       where ssh, your home folder and the run logs are, on a Mac and on Windows
@@ -288,6 +344,9 @@ src-tauri/src/
 ui/
   index.html, styles.css   the look, matching Theme.swift in the Mac app
   app.js                   state and rendering (DOM calls only, no innerHTML)
+  dom.js                   h() and s(), the element builders; a title becomes a data-tip
+  morph.js                 redraws by changing the page to match a freshly built tree
+  tips.js                  the tooltips
   api.js                   the bridge to Rust; sample data when opened in a plain browser
   sample-data.js           made-up data for the preview
 ```

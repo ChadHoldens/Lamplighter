@@ -68,6 +68,8 @@ pub enum ResourceKind {
     KeyVault,
     Certificate,
     AppRegistration,
+    /// Anything else, added from your watch list: Resource Health only.
+    Other,
 }
 
 impl ResourceKind {
@@ -82,6 +84,7 @@ impl ResourceKind {
             Self::KeyVault => "Key Vault",
             Self::Certificate => "Certificate",
             Self::AppRegistration => "App Registration",
+            Self::Other => "Other resource",
         }
     }
 }
@@ -132,6 +135,8 @@ pub enum Link {
     Secrets,
     /// An app registration's "Certificates & secrets" page.
     Credentials,
+    /// The portal's "Diagnose and solve problems" for the resource.
+    Diagnose,
 }
 
 /// A site or deployment slot that can be restarted, listed inside another card's detail:
@@ -193,7 +198,8 @@ pub struct Resource {
     pub id: String,
     pub name: String,
     pub kind: ResourceKind,
-    pub type_label: &'static str,
+    /// "App Service", or for a resource from your watch list, its type in words ("Storage account").
+    pub type_label: String,
     pub subtitle: String,
     /// Public host name, for App Services and Function Apps.
     pub address: Option<String>,

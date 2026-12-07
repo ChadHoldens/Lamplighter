@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-06)
+
+- **Watch list:** **Watch List** under Tools chooses what Lamplighter checks in each account. Search by resource group, type or name, and add any of them. Types Lamplighter has no checks for get an **Other Resources** card with Azure Resource Health. **Only This List** checks just what's on it. Thanks to [u/NinjaFragrant7710](https://www.reddit.com/user/NinjaFragrant7710/) for the idea. See [Watch list](docs/GUIDE.md#watch-list).
+- **Diagnose and solve problems:** a **Diagnose** button on every Azure resource that has one opens the portal's Diagnose and solve problems page for it. When a resource needs attention, the button is on its card. Thanks to [u/berndverst](https://www.reddit.com/user/berndverst/) for the idea.
+- **Your own limits:** **Settings → Limits** sets when CPU, memory, storage, server errors and expiry dates need attention or are urgent, and a plan, app or SQL managed instance can have its own from its detail panel. A change re-scores the cards straight away, without asking Azure again, and doesn't set off alerts. See [Limits](docs/GUIDE.md#limits).
+- **Quick start-up:** the last check of each account shows the moment Lamplighter opens, or when you switch accounts, with a small loader on each card until its fresh copy arrives. Cards now stream in as a check reads them instead of all at the end. See [Quick start-up](docs/GUIDE.md#quick-start-up).
+- **Faster checks:** the account list and the first sign-in are fetched together, other sign-ins while Resource Graph answers, queries and each app's reads run at the same time, ten resources are read at once instead of eight, and the account list from `az` is reused for ten minutes.
+- **Go to anything:** ⌘K on a Mac, Ctrl+K on Windows, opens a box that finds any resource, server, view, account, subscription or command as you type. Letters only have to come in order, so "tapi" finds tuition-api. `/`, or ⌘F (Ctrl+F), goes to the search box. See [Keyboard](docs/GUIDE.md#keyboard).
+- **Keyboard:** the cards are one stop in the Tab order, and the arrow keys move between them, selecting as they go. Home and End go to the first and last. **Settings → General** lists the shortcuts.
+- **Smoother window:** redraws now change only what changed, so selected text, scroll positions, focus and whatever you're typing all survive a check. Cards slide to their new places as they re-sort, new ones fade in, and a card's dot pops in when its check comes back. With Reduce Motion on, nothing moves.
+- **Progress:** a thin bar under the toolbar shows how far a check has got.
+- **Settings in sections:** General, Alerts, Limits and About, side by side instead of one long page.
+- **Tooltips:** Lamplighter's own, which appear sooner, on keyboard focus too, and above dialogs. Pointing at a bar in the requests chart shows that hour's requests and server errors.
+- **Messages:** up to three stack at the bottom of the window, wait while you point at them, and can be closed. Removing something from your watch list, or a resource's own limits, can be undone, and so can going back to Lamplighter's default limits in Settings.
+- **Narrow windows:** below 1,200 pixels wide, the sidebar becomes a rail of icons with their counts on them and their names as tooltips.
+- **Account and subscription menus:** Lamplighter's own menus instead of plain lists, with a tick on the one showing, how many resources need attention in each, and type-ahead.
+
 ## 0.2.3 (2026-12-04)
 
 - **Signed and notarised on Mac:** the Mac download is now signed with an Apple Developer ID and notarised by Apple, so macOS opens it the first time without **Open Anyway**.

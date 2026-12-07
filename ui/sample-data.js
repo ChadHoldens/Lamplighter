@@ -86,7 +86,7 @@ function resource(name, kind, fields) {
       { label: 'Subscription', value: 'Sample Production' },
     ],
     hourly: site ? hours(1) : [],
-    links: site ? ['site', 'logStream', 'portal'] : kind === 'appServicePlan' || kind === 'sqlManagedInstance' ? ['metrics', 'portal'] : kind === 'keyVault' ? ['secrets', 'portal'] : ['portal'],
+    links: [...(site ? ['site', 'logStream', 'portal'] : kind === 'appServicePlan' || kind === 'sqlManagedInstance' ? ['metrics', 'portal'] : kind === 'keyVault' ? ['secrets', 'portal'] : ['portal']), ...(kind === 'certificate' ? [] : ['diagnose'])],
     actions: site ? ['restart', 'stop'] : [],
     targets: [],
     expiries: [],
@@ -307,7 +307,7 @@ const SAMPLE = {
   ],
 };
 
-// Spreads the sample resources over the sample subscriptions, so the preview shows the per-subscription view.
+// Spreads the sample resources over the sample subscriptions and resource groups, so the preview shows the per-subscription view.
 const SAMPLE_PLACES = {
   'sqlmi-sample-prod': 'Sample Data',
   'adf-sample-factory': 'Sample Data',
@@ -319,29 +319,235 @@ const SAMPLE_PLACES = {
   'la-sample-upload': 'Sample Shared',
 };
 
+// Sites stay in rg-sample: the plan's app list points at them there.
+const SAMPLE_GROUPS = {
+  'sqlmi-sample-prod': 'rg-sample-data',
+  'adf-sample-factory': 'rg-sample-data',
+  'kv-sample-prod': 'rg-sample-shared',
+  'kv-sample-private': 'rg-sample-shared',
+  'la-sample-upload': 'rg-sample-shared',
+  'asp-sample-old': 'rg-sample-dev',
+};
+
 function placeSample(tenant, r) {
   // App registrations belong to the tenant, not to a subscription (as in the real app).
   if (r.kind === 'appRegistration') return { ...r, subscriptionId: '' };
   const sub = tenant.subscriptions.length === 1
     ? tenant.subscriptions[0]
     : tenant.subscriptions.find((s) => s.name === (SAMPLE_PLACES[r.name] ?? 'Sample Production'));
+  const group = SAMPLE_GROUPS[r.name] ?? r.resourceGroup;
   return {
     ...r,
+    id: r.id.replace('/resourceGroups/rg-sample/', `/resourceGroups/${group}/`),
+    resourceGroup: group,
     subscriptionId: sub.id,
-    facts: r.facts.map((f) => (f.label === 'Subscription' ? { ...f, value: sub.name } : f)),
+    facts: r.facts.map((f) => (f.label === 'Subscription' ? { ...f, value: sub.name } : f.label === 'Resource group' ? { ...f, value: group } : f)),
   };
 }
 
-export function sampleSnapshot(tenantId) {
+// ---------- Your limits and watch list, as the app applies them (src-tauri/src/limits.rs, watch.rs) ----------
+
+export const DEFAULT_LIMITS = {
+  cpu: { warning: 80, urgent: 90 },
+  memory: { warning: 80, urgent: 90 },
+  storage: { warning: 80, urgent: 90 },
+  errors: { warning: 100, urgent: null },
+  expiry: { warning: 30, urgent: 7 },
+};
+
+const KIND_ORDER = ['down', 'certExpiring', 'secretExpiring', 'degraded', 'stopped', 'errorSpike', 'storage', 'memory', 'cpu', 'unsupportedRuntime', 'httpsOff', 'ftpOn', 'oldTls', 'remoteDebugging', 'emptyPlan'];
+const LEVEL_ORDER = ['unknown', 'ok', 'warning', 'error'];
+const usageLevel = (percent, b) => (percent >= b.urgent ? 'error' : percent >= b.warning ? 'warning' : 'ok');
+
+function limitsFor(limits, id) {
+  const own = limits?.resources?.[id.toLowerCase()] ?? {};
+  const d = limits?.defaults ?? DEFAULT_LIMITS;
+  return { ...d, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v)) };
+}
+
+/** A sample card scored again against your limits, as azure_rescore does in the app. */
+function scored(r, limits) {
+  const L = limitsFor(limits, r.id);
+  const pct = (label) => r.rings.find((g) => g.label === label)?.percent;
+  const bandOf = { CPU: L.cpu, Memory: L.memory, Storage: L.storage };
+  let issues = r.issues;
+  let { stats } = r;
+  let allGood = 'All good';
+  if (r.kind === 'appServicePlan' || r.kind === 'sqlManagedInstance') {
+    issues = issues.filter((i) => !['cpu', 'memory', 'storage'].includes(i.kind));
+    const add = (kind, percent, band, title, detail) => {
+      const level = percent == null ? 'ok' : usageLevel(percent, band);
+      if (level !== 'ok') issues.push(issue(kind, level, title, detail));
+    };
+    if (r.kind === 'appServicePlan') {
+      const apps = r.subtitle.split(' · ').pop();
+      allGood = `All good · ${apps}`;
+      add('memory', pct('Memory'), L.memory, `Memory ${pct('Memory')}% across ${apps}`, 'Apps on this plan may slow down or restart. Scale up, or move an app to another plan.');
+      add('cpu', pct('CPU'), L.cpu, `CPU ${pct('CPU')}% across ${apps}`, 'Sustained high CPU slows every app on the plan. Scale up or out.');
+    } else {
+      const total = r.rings.find((g) => g.label === 'Storage')?.detail.split(' of ').pop();
+      add('storage', pct('Storage'), L.storage, `Storage ${pct('Storage')}% of ${total}`, 'Writes fail once it’s full. Raise the reserved storage or clean up first.');
+      add('cpu', pct('CPU'), L.cpu, `CPU ${pct('CPU')}%`, 'Sustained high CPU slows every database on the instance.');
+    }
+  }
+  const fives = stats.find((st) => st.label === '5xx · 24 h');
+  if (fives && fives.value !== '—') {
+    const n = Number(fives.value.replace(/,/g, ''));
+    const level = L.errors.urgent != null && n >= L.errors.urgent ? 'error' : n >= L.errors.warning ? 'warning' : 'ok';
+    issues = issues.filter((i) => i.kind !== 'errorSpike');
+    if (level !== 'ok') issues.push(issue('errorSpike', level, `${n.toLocaleString('en-CA')} server errors in 24 h`, 'HTTP 5xx responses in the last 24 hours. The log stream usually shows why.'));
+    stats = stats.map((st) => (st === fives ? { ...st, level } : st));
+  }
+  if (issues === r.issues) return r;
+  issues = [...issues].sort((a, b) => LEVEL_ORDER.indexOf(b.level) - LEVEL_ORDER.indexOf(a.level) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+  const level = issues.reduce((worst, i) => (LEVEL_ORDER.indexOf(i.level) > LEVEL_ORDER.indexOf(worst) ? i.level : worst), 'ok');
+  const statusText = issues.length === 0 ? allGood : issues.length === 1 ? issues[0].title : `${issues[0].title} · +${issues.length - 1} more`;
+  return { ...r, issues, stats, level, statusText, rings: r.rings.map((g) => ({ ...g, level: usageLevel(g.percent, bandOf[g.label] ?? L.cpu) })) };
+}
+
+const QUIET_TYPES = new Set(['microsoft.insights/actiongroups', 'microsoft.insights/metricalerts', 'microsoft.insights/scheduledqueryrules', 'microsoft.insights/activitylogalerts', 'microsoft.insights/autoscalesettings', 'microsoft.insights/workbooks', 'microsoft.insights/webtests', 'microsoft.insights/datacollectionrules', 'microsoft.alertsmanagement/smartdetectoralertrules', 'microsoft.portal/dashboards', 'microsoft.network/networkwatchers', 'microsoft.security/automations']);
+const SUPPORTED_TYPES = new Set(Object.values(TYPE_PATH).map((t) => t.toLowerCase()).concat(['microsoft.web/sites/slots', 'microsoft.web/certificates']));
+export const SAMPLE_TYPE_NAMES = {
+  'microsoft.web/sites': 'App Service',
+  'microsoft.web/serverfarms': 'App Service plan',
+  'microsoft.sql/managedinstances': 'SQL Managed Instance',
+  'microsoft.logic/workflows': 'Logic App',
+  'microsoft.datafactory/factories': 'Data Factory',
+  'microsoft.keyvault/vaults': 'Key Vault',
+  'microsoft.storage/storageaccounts': 'Storage account',
+  'microsoft.documentdb/databaseaccounts': 'Cosmos DB account',
+  'microsoft.cache/redis': 'Azure Cache for Redis',
+  'microsoft.app/containerapps': 'Container App',
+  'microsoft.servicebus/namespaces': 'Service Bus namespace',
+  'microsoft.insights/components': 'Application Insights',
+  'microsoft.insights/actiongroups': 'Action group',
+};
+const typeLabel = (t) => SAMPLE_TYPE_NAMES[t] ?? t.split('/').pop();
+const typeOf = (r) => (r.resourceType ?? TYPE_PATH[r.kind] ?? '').toLowerCase();
+
+function ruleMatches(rule, c) {
+  const t = typeOf(c);
+  const same = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+  if (rule.kind === 'group') return same(c.subscriptionId, rule.subscriptionId) && same(c.resourceGroup, rule.resourceGroup);
+  if (rule.kind === 'type') return (t === rule.resourceType || t === `${rule.resourceType}/slots`) && (!rule.subscriptionId || same(c.subscriptionId, rule.subscriptionId));
+  const id = c.id.toLowerCase();
+  const want = rule.id.toLowerCase();
+  return id === want || id.startsWith(`${want}/slots/`);
+}
+
+// Resources of types Lamplighter has no checks of its own for: they show up only when your watch list adds them.
+function otherSample(name, resourceType, group, subscription, sku, health) {
+  const label = typeLabel(resourceType);
+  const title = label[0].toUpperCase() + label.slice(1);
+  const issues = health === 'Degraded' ? [issue('degraded', 'warning', 'Degraded', 'Azure Resource Health reports reduced performance.')] : [];
+  const provider = resourceType.split('/');
+  return {
+    id: `/subscriptions/${SUB}/resourceGroups/${group}/providers/${provider[0]}/${provider[1]}/${name}`,
+    name,
+    resourceType,
+    subscriptionName: subscription,
+    kind: 'other',
+    typeLabel: title,
+    subtitle: sku ? `${title} · ${sku}` : title,
+    address: null,
+    subscriptionId: SUB,
+    resourceGroup: group,
+    location: 'canadacentral',
+    level: health ? (issues.length ? 'warning' : 'ok') : 'unknown',
+    statusText: health ? (issues[0]?.title ?? 'Available') : 'No Resource Health data from Azure',
+    issues,
+    passed: [],
+    stats: [],
+    rings: [],
+    facts: [
+      { label: 'Type', value: resourceType },
+      { label: 'Region', value: 'Canada Central' },
+      { label: 'Resource group', value: group },
+      { label: 'Subscription', value: subscription },
+    ],
+    hourly: [],
+    links: ['portal', 'diagnose'],
+    actions: [],
+    targets: [],
+    expiries: [],
+    expirySummary: null,
+    note: null,
+    logs: null,
+  };
+}
+
+const SAMPLE_OTHER = {
+  [WORK]: [
+    otherSample('stsampledata', 'microsoft.storage/storageaccounts', 'rg-sample-data', 'Sample Data', 'Standard_GRS', 'Available'),
+    otherSample('cosmos-sample', 'microsoft.documentdb/databaseaccounts', 'rg-sample-data', 'Sample Data', null, 'Available'),
+    otherSample('ca-sample-worker', 'microsoft.app/containerapps', 'rg-sample', 'Sample Production', null, 'Degraded'),
+    otherSample('redis-sample', 'microsoft.cache/redis', 'rg-sample', 'Sample Production', 'Standard', 'Available'),
+    otherSample('appi-sample-prod', 'microsoft.insights/components', 'rg-sample', 'Sample Production', null, null),
+    otherSample('sb-sample-events', 'microsoft.servicebus/namespaces', 'rg-sample-shared', 'Sample Shared', 'Standard', 'Available'),
+    otherSample('stsamplelogs', 'microsoft.storage/storageaccounts', 'rg-sample-shared', 'Sample Shared', 'Standard_LRS', 'Available'),
+    otherSample('ag-sample-oncall', 'microsoft.insights/actiongroups', 'rg-sample', 'Sample Production', null, null),
+  ],
+  [PERSONAL]: [],
+};
+
+function placeOther(tenant, r) {
+  const sub = tenant.subscriptions.find((s) => s.name === r.subscriptionName) ?? tenant.subscriptions[0];
+  const { resourceType, subscriptionName, ...card } = r;
+  return { ...card, subscriptionId: sub.id, resourceType };
+}
+
+/**
+ * The sample account checked against your watch list and limits, as the app does:
+ * `watch` { only, rules }, `limits` { defaults, resources }.
+ */
+export function sampleSnapshot(tenantId, { watch = { only: false, rules: [] }, limits = null } = {}) {
   const tenant = SAMPLE_TENANTS.find((t) => t.id === tenantId) ?? SAMPLE_TENANTS[0];
+  const rules = watch.rules ?? [];
+  const known = (SAMPLE[tenant.id] ?? []).map((r) => placeSample(tenant, r)).filter((r) => r.kind === 'appRegistration' || !watch.only || rules.some((rule) => ruleMatches(rule, r)));
+  const other = (SAMPLE_OTHER[tenant.id] ?? [])
+    .map((r) => placeOther(tenant, r))
+    .filter((r) => rules.some((rule) => ruleMatches(rule, r) && !(rule.kind === 'group' && QUIET_TYPES.has(r.resourceType))))
+    .map(({ resourceType, ...r }) => r);
+  const resources = [...known.filter((r) => r.kind !== 'appRegistration'), ...other, ...known.filter((r) => r.kind === 'appRegistration')];
   return {
     tenantId: tenant.id,
-    checkedAt: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+    checkedAt: new Date().toISOString(),
     subscriptionCount: tenant.subscriptions.length,
-    resources: (SAMPLE[tenant.id] ?? []).map((r) => placeSample(tenant, r)),
+    resources: resources.map((r) => scored(r, limits)),
     logSources: tenant.id === WORK ? LOG_SOURCES : [],
     notes: [],
   };
+}
+
+/** What a search finds in the sample account, shaped as azure_find's answer. */
+export function sampleFind(tenantId, text) {
+  const tenant = SAMPLE_TENANTS.find((t) => t.id === tenantId) ?? SAMPLE_TENANTS[0];
+  const q = text.trim().toLowerCase();
+  const subName = (id) => tenant.subscriptions.find((s) => s.id === id)?.name ?? id;
+  const all = [
+    ...(SAMPLE[tenant.id] ?? []).filter((r) => r.kind !== 'appRegistration').map((r) => placeSample(tenant, r)),
+    ...(SAMPLE_OTHER[tenant.id] ?? []).map((r) => placeOther(tenant, r)),
+  ].map((r) => ({ ...r, type: typeOf(r) }));
+  const namedTypes = new Set(Object.entries(SAMPLE_TYPE_NAMES).filter(([, label]) => label.toLowerCase().includes(q)).map(([t]) => t));
+  const hit = (r) => r.name.toLowerCase().includes(q) || r.resourceGroup.toLowerCase().includes(q) || r.type.includes(q) || namedTypes.has(r.type);
+  const resources = all.filter(hit).sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({
+    id: r.id,
+    name: r.name,
+    resourceType: r.type,
+    typeLabel: typeLabel(r.type),
+    resourceGroup: r.resourceGroup,
+    subscriptionId: r.subscriptionId,
+    subscriptionName: subName(r.subscriptionId),
+    supported: SUPPORTED_TYPES.has(r.type),
+  }));
+  const groups = [...new Map(all.filter((r) => r.resourceGroup.toLowerCase().includes(q)).map((r) => [`${r.subscriptionId}/${r.resourceGroup}`, { subscriptionId: r.subscriptionId, subscriptionName: subName(r.subscriptionId), name: r.resourceGroup }])).values()]
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const counts = new Map();
+  for (const r of all.filter((x) => x.type.includes(q) || namedTypes.has(x.type))) {
+    const key = `${r.type}|${r.subscriptionId}`;
+    counts.set(key, { resourceType: r.type, label: typeLabel(r.type), subscriptionId: r.subscriptionId, subscriptionName: subName(r.subscriptionId), count: (counts.get(key)?.count ?? 0) + 1, supported: SUPPORTED_TYPES.has(r.type) });
+  }
+  return { groups, types: [...counts.values()].sort((a, b) => b.count - a.count), resources };
 }
 
 // ---------- Local tab: made-up servers (the real list comes from ~/.ssh/hosts.conf) ----------

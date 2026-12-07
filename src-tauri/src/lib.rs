@@ -1,11 +1,14 @@
 mod alerts;
 mod azure;
+mod cache;
 mod error;
+mod limits;
 #[cfg(feature = "local")]
 mod local;
 mod model;
 mod nicknames;
 mod updates;
+mod watch;
 
 use std::collections::BTreeMap;
 
@@ -21,7 +24,10 @@ use azure::client::Arm;
 use azure::logs::{LogQuery, LogResult};
 use error::{AppError, ErrorKind};
 use model::{Action, Snapshot};
+use cache::Cache;
+use limits::LimitStore;
 use nicknames::Nicknames;
+use watch::WatchStore;
 
 const TRAY_ID: &str = "main";
 
@@ -108,38 +114,188 @@ fn apply_backdrop(_app: &AppHandle) -> Option<&'static str> {
     None
 }
 
-/// The tenants and subscriptions this person's `az login` can use.
-#[tauri::command]
-async fn azure_tenants() -> Result<Vec<Tenant>, AppError> {
-    azure::auth::tenants().await
+/// `az account list`, kept for a few minutes: running the Azure CLI takes a moment, and every
+/// check needs the list to confirm the tenant. Check All asks for a fresh one.
+#[derive(Default)]
+struct TenantList(tokio::sync::Mutex<Option<(std::time::Instant, Vec<Tenant>)>>);
+
+const TENANT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// A list read this recently counts as fresh: the window and a check asking at once share one `az` call.
+const TENANT_JUST_READ: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl TenantList {
+    /// The list, read again unless it's younger than `max_age`. The lock is held while `az`
+    /// runs, so callers that arrive meanwhile wait for that answer instead of starting another.
+    async fn get(&self, cache: &Cache, max_age: std::time::Duration) -> Result<Vec<Tenant>, AppError> {
+        let mut slot = self.0.lock().await;
+        if let Some((at, list)) = &*slot {
+            if at.elapsed() < max_age {
+                return Ok(list.clone());
+            }
+        }
+        let list = azure::auth::tenants().await?;
+        cache.save_tenants(&list);
+        *slot = Some((std::time::Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// Only tenants the CLI lists are accepted, whatever the page sends.
+    async fn find(&self, cache: &Cache, tenant_id: &str, fresh: bool) -> Result<Tenant, AppError> {
+        self.get(cache, if fresh { TENANT_JUST_READ } else { TENANT_TTL })
+            .await?
+            .into_iter()
+            .find(|t| t.id == tenant_id)
+            .ok_or_else(|| AppError::new(ErrorKind::NotSignedIn, "requested tenant isn't in az account list"))
+    }
 }
 
-/// Checks every resource in the tenant's subscriptions. Read-only.
+/// What each tenant's last check read, so changing a limit re-scores every card without asking Azure again.
+#[derive(Default)]
+struct LastChecks(tokio::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<azure::inventory::Raw>>>);
+
+/// The tenants and subscriptions this person's `az login` can use.
 #[tauri::command]
+async fn azure_tenants(list: State<'_, TenantList>, cache: State<'_, Cache>) -> Result<Vec<Tenant>, AppError> {
+    list.get(&cache, TENANT_JUST_READ).await
+}
+
+/// The accounts from last time, for the moment the window opens. None the first time.
+#[tauri::command]
+fn cached_tenants(cache: State<'_, Cache>) -> Option<serde_json::Value> {
+    cache.tenants()
+}
+
+/// One account's last check, for the moment the window opens (Key Vault item names aren't kept).
+#[tauri::command]
+fn cached_check(tenant_id: String, cache: State<'_, Cache>) -> Option<serde_json::Value> {
+    cache.snapshot(&tenant_id)
+}
+
+/// What the window is sent while a check runs: the card list first, then each resource as its reads finish.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckProgress<'a> {
+    tenant_id: &'a str,
+    check_id: u32,
+    /// "listed" or "resource".
+    stage: &'static str,
+    resources: &'a [model::Resource],
+    pending: &'a [String],
+    apps_later: bool,
+}
+
+/// Sites and slots with actions, from any list of cards.
+fn actionable(resources: &[model::Resource]) -> Vec<String> {
+    resources
+        .iter()
+        .filter(|r| !r.actions.is_empty())
+        .map(|r| r.id.clone())
+        .chain(resources.iter().flat_map(|r| r.targets.iter()).filter(|t| !t.actions.is_empty()).map(|t| t.id.clone()))
+        .collect()
+}
+
+/// What later commands are allowed to act on, from a finished check.
+async fn remember(
+    tenant_id: &str,
+    subscriptions: &[(String, String)],
+    s: &Snapshot,
+    known: &KnownSites,
+    known_logs: &KnownLogSources,
+    known_vaults: &KnownVaultItems,
+    known_apps: &KnownApps,
+) {
+    // Remember which sites and slots this check listed: actions are refused for anything else.
+    known.replace(tenant_id, actionable(&s.resources)).await;
+    let sources = s.log_sources.iter().filter(|l| l.readable).map(|l| (l.id.to_lowercase(), (l.app_id.clone(), l.name.clone()))).collect();
+    known_logs.0.lock().await.insert(tenant_id.to_string(), sources);
+    let vault_items = s
+        .resources
+        .iter()
+        .filter_map(|r| {
+            let items = r.vault_items.as_ref()?;
+            let map: VaultItemMap = items.iter().map(|i| ((i.kind.to_string(), i.name.to_lowercase()), i.uri.clone())).collect();
+            Some((r.id.to_lowercase(), map))
+        })
+        .collect();
+    known_vaults.0.lock().await.insert(tenant_id.to_string(), vault_items);
+    let sites = s.resources.iter().filter(|r| r.address.is_some()).map(|r| r.id.to_lowercase()).collect();
+    known_apps.0.lock().await.insert(tenant_id.to_string(), (subscriptions.to_vec(), sites));
+}
+
+/// Checks every resource in the tenant's subscriptions (or those on its watch list). Read-only.
+/// `check_id` comes back with each progress event, so the window can ignore an older check's.
+/// `fresh` (Check All) reads `az account list` again rather than using the copy from a few minutes ago.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn azure_check(
+    app: AppHandle,
     tenant_id: String,
+    check_id: Option<u32>,
+    fresh: Option<bool>,
     tokens: State<'_, TokenCache>,
+    tenants: State<'_, TenantList>,
+    cache: State<'_, Cache>,
+    limits: State<'_, LimitStore>,
+    watch: State<'_, WatchStore>,
+    last: State<'_, LastChecks>,
     known: State<'_, KnownSites>,
     known_logs: State<'_, KnownLogSources>,
     known_vaults: State<'_, KnownVaultItems>,
     known_apps: State<'_, KnownApps>,
 ) -> Result<Snapshot, AppError> {
-    // Only tenants the CLI already lists are accepted, whatever the page sends.
-    let tenant = azure::auth::tenants()
-        .await?
-        .into_iter()
-        .find(|t| t.id == tenant_id)
-        .ok_or_else(|| AppError::new(ErrorKind::NotSignedIn, "requested tenant isn't in az account list"))?;
-    let arm = Arm::new(tokens.token(&tenant.id, Audience::Arm).await?).map_err(AppError::from_az)?;
-    // Key Vault and Graph are extras: without them the rest of the check still runs.
-    let optional = |t: Result<String, AppError>| t.ok().and_then(|t| Arm::new(t).ok());
-    let vault = optional(tokens.token(&tenant.id, Audience::KeyVault).await);
-    let graph = optional(tokens.token(&tenant.id, Audience::Graph).await);
-    let insights = optional(tokens.token(&tenant.id, Audience::AppInsights).await);
-    let subscriptions: Vec<(String, String)> = tenant.subscriptions.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    let check_id = check_id.unwrap_or(0);
     let started = std::time::Instant::now();
-    match azure::inventory::check(&arm, vault.as_ref(), graph.as_ref(), insights.as_ref(), &tenant.id, &subscriptions).await {
-        Ok(s) => {
+    if !azure::secrets::is_guid(&tenant_id) {
+        return Err(AppError::new(ErrorKind::NotSignedIn, "azure_check: tenant id isn't a GUID"));
+    }
+    // The account list and the Resource Manager sign-in are two az calls of about a second each:
+    // they run at once, and the token is used only if the list confirms the tenant.
+    let (tenant, arm_token) = tokio::join!(tenants.find(&cache, &tenant_id, fresh.unwrap_or(false)), tokens.token(&tenant_id, Audience::Arm));
+    let tenant = tenant?;
+    let arm = Arm::new(arm_token?).map_err(AppError::from_az)?;
+    eprintln!("[lamplighter] signed in to Resource Manager in {:.1}s", started.elapsed().as_secs_f64());
+    // Key Vault, Graph and Application Insights are extras: without them the rest of the check still runs.
+    // They're fetched at once, while Resource Graph answers.
+    let extras = async {
+        let optional = |t: Result<String, AppError>| t.ok().and_then(|t| Arm::new(t).ok());
+        let (vault, graph, insights) = tokio::join!(
+            tokens.token(&tenant.id, Audience::KeyVault),
+            tokens.token(&tenant.id, Audience::Graph),
+            tokens.token(&tenant.id, Audience::AppInsights)
+        );
+        azure::inventory::Extras { vault: optional(vault), graph: optional(graph), insights: optional(insights) }
+    };
+    let subscriptions: Vec<(String, String)> = tenant.subscriptions.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    let watch_list = watch.get(&tenant.id).await;
+    let limit_set = limits.all().await;
+
+    // Progress goes through a channel, so passing it on (and remembering which sites can be
+    // restarted) can wait on locks without holding up the check.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<azure::inventory::Progress>();
+    let checking = azure::inventory::check(&arm, extras, &tenant.id, &subscriptions, &watch_list, &limit_set, move |p| {
+        let _ = tx.send(p);
+    });
+    let relaying = async {
+        while let Some(p) = rx.recv().await {
+            let (stage, resources, pending, apps_later) = match &p {
+                azure::inventory::Progress::Listed { resources, pending, apps_later } => {
+                    // Restart and identity reads work from here on, before the slower reads finish.
+                    known.replace(&tenant.id, actionable(resources)).await;
+                    let sites = resources.iter().filter(|r| r.address.is_some()).map(|r| r.id.to_lowercase()).collect();
+                    known_apps.0.lock().await.insert(tenant.id.clone(), (subscriptions.clone(), sites));
+                    ("listed", resources.clone(), pending.as_slice(), *apps_later)
+                }
+                azure::inventory::Progress::Resource(r) => ("resource", vec![(**r).clone()], &[][..], false),
+            };
+            let event = CheckProgress { tenant_id: &tenant.id, check_id, stage, resources: &resources, pending, apps_later };
+            if let Err(e) = app.emit("azure-progress", &event) {
+                eprintln!("[lamplighter] couldn't send check progress: {e}");
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(checking, relaying);
+    match result {
+        Ok((s, raw)) => {
             let attention = s.resources.iter().filter(|r| r.level >= model::Level::Warning).count();
             eprintln!(
                 "[lamplighter] checked {} resources in {} subscriptions in {:.1}s: {attention} need attention, {} note(s)",
@@ -151,63 +307,11 @@ async fn azure_check(
             for note in &s.notes {
                 eprintln!("[lamplighter] note: {note}");
             }
-            // Debug builds only: counts by level, kind and issue type (no names), to spot false alarms.
             #[cfg(debug_assertions)]
-            {
-                use std::collections::BTreeMap;
-                let mut levels: BTreeMap<String, usize> = BTreeMap::new();
-                let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-                let mut issues: BTreeMap<String, usize> = BTreeMap::new();
-                for r in &s.resources {
-                    *levels.entry(format!("{:?}", r.level)).or_default() += 1;
-                    *kinds.entry(format!("{:?}", r.kind)).or_default() += 1;
-                    for i in &r.issues {
-                        *issues.entry(format!("{:?}/{:?}", i.kind, i.level)).or_default() += 1;
-                    }
-                }
-                let mut runtimes: BTreeMap<String, usize> = BTreeMap::new();
-                for r in s.resources.iter().filter(|r| r.address.is_some()) {
-                    let rt = r.subtitle.split(" · ").nth(1).unwrap_or("no runtime read").to_string();
-                    let flagged = r.issues.iter().any(|i| i.kind == model::IssueKind::UnsupportedRuntime);
-                    *runtimes.entry(format!("{rt}{}", if flagged { " (flagged)" } else { "" })).or_default() += 1;
-                }
-                let slots = s.resources.iter().filter(|r| r.address.is_some()).map(|r| r.targets.len()).sum::<usize>();
-                let plan_rows = s.resources.iter().filter(|r| r.kind == model::ResourceKind::AppServicePlan).map(|r| r.targets.len()).sum::<usize>();
-                eprintln!("[lamplighter] slots under apps {slots}, rows under plans {plan_rows}");
-                let readable = s.log_sources.iter().filter(|l| l.readable).count();
-                let linked = s.resources.iter().filter(|r| r.logs.is_some()).count();
-                let sites = s.resources.iter().filter(|r| r.address.is_some()).count();
-                eprintln!("[lamplighter] log sources {readable} readable of {}, apps linked to logs {linked} of {sites}", s.log_sources.len());
-                eprintln!("[lamplighter] runtimes {runtimes:?}");
-                eprintln!("[lamplighter] levels {levels:?}");
-                eprintln!("[lamplighter] kinds {kinds:?}");
-                eprintln!("[lamplighter] issues {issues:?}");
-                let vaults = s.resources.iter().filter(|r| r.kind == model::ResourceKind::KeyVault).count();
-                let listed: Vec<usize> = s.resources.iter().filter_map(|r| r.vault_items.as_ref().map(|v| v.len())).collect();
-                eprintln!("[lamplighter] vault items {} listed in {} of {vaults} vaults", listed.iter().sum::<usize>(), listed.len());
-            }
-            // Remember which sites and slots this check listed: actions are refused for anything else.
-            let actionable = s
-                .resources
-                .iter()
-                .filter(|r| !r.actions.is_empty())
-                .map(|r| r.id.clone())
-                .chain(s.resources.iter().flat_map(|r| r.targets.iter()).filter(|t| !t.actions.is_empty()).map(|t| t.id.clone()));
-            known.replace(&tenant.id, actionable).await;
-            let sources = s.log_sources.iter().filter(|l| l.readable).map(|l| (l.id.to_lowercase(), (l.app_id.clone(), l.name.clone()))).collect();
-            known_logs.0.lock().await.insert(tenant.id.clone(), sources);
-            let vault_items = s
-                .resources
-                .iter()
-                .filter_map(|r| {
-                    let items = r.vault_items.as_ref()?;
-                    let map: VaultItemMap = items.iter().map(|i| ((i.kind.to_string(), i.name.to_lowercase()), i.uri.clone())).collect();
-                    Some((r.id.to_lowercase(), map))
-                })
-                .collect();
-            known_vaults.0.lock().await.insert(tenant.id.clone(), vault_items);
-            let sites = s.resources.iter().filter(|r| r.address.is_some()).map(|r| r.id.to_lowercase()).collect();
-            known_apps.0.lock().await.insert(tenant.id.clone(), (subscriptions.clone(), sites));
+            debug_counts(&s);
+            remember(&tenant.id, &subscriptions, &s, &known, &known_logs, &known_vaults, &known_apps).await;
+            last.0.lock().await.insert(tenant.id.clone(), std::sync::Arc::new(raw));
+            cache.save_snapshot(&s);
             Ok(s)
         }
         Err(e) => {
@@ -216,6 +320,120 @@ async fn azure_check(
             Err(AppError::from_az(e))
         }
     }
+}
+
+/// Scores the last check again against the current limits, without asking Azure. None when
+/// there's no check to re-score yet (the window then runs a full one).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn azure_rescore(
+    tenant_id: String,
+    tenants: State<'_, TenantList>,
+    cache: State<'_, Cache>,
+    limits: State<'_, LimitStore>,
+    last: State<'_, LastChecks>,
+    known: State<'_, KnownSites>,
+    known_logs: State<'_, KnownLogSources>,
+    known_vaults: State<'_, KnownVaultItems>,
+    known_apps: State<'_, KnownApps>,
+) -> Result<Option<Snapshot>, AppError> {
+    let Some(raw) = last.0.lock().await.get(&tenant_id).cloned() else { return Ok(None) };
+    let tenant = tenants.find(&cache, raw.tenant_id(), false).await?;
+    let subscriptions: Vec<(String, String)> = tenant.subscriptions.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    let s = azure::inventory::build(&raw, &limits.all().await);
+    remember(&tenant.id, &subscriptions, &s, &known, &known_logs, &known_vaults, &known_apps).await;
+    cache.save_snapshot(&s);
+    Ok(Some(s))
+}
+
+/// Debug builds only: counts by level, kind and issue type (no names), to spot false alarms.
+#[cfg(debug_assertions)]
+fn debug_counts(s: &Snapshot) {
+    use std::collections::BTreeMap;
+    let mut levels: BTreeMap<String, usize> = BTreeMap::new();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut issues: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &s.resources {
+        *levels.entry(format!("{:?}", r.level)).or_default() += 1;
+        *kinds.entry(format!("{:?}", r.kind)).or_default() += 1;
+        for i in &r.issues {
+            *issues.entry(format!("{:?}/{:?}", i.kind, i.level)).or_default() += 1;
+        }
+    }
+    let mut runtimes: BTreeMap<String, usize> = BTreeMap::new();
+    for r in s.resources.iter().filter(|r| r.address.is_some()) {
+        let rt = r.subtitle.split(" · ").nth(1).unwrap_or("no runtime read").to_string();
+        let flagged = r.issues.iter().any(|i| i.kind == model::IssueKind::UnsupportedRuntime);
+        *runtimes.entry(format!("{rt}{}", if flagged { " (flagged)" } else { "" })).or_default() += 1;
+    }
+    let slots = s.resources.iter().filter(|r| r.address.is_some()).map(|r| r.targets.len()).sum::<usize>();
+    let plan_rows = s.resources.iter().filter(|r| r.kind == model::ResourceKind::AppServicePlan).map(|r| r.targets.len()).sum::<usize>();
+    eprintln!("[lamplighter] slots under apps {slots}, rows under plans {plan_rows}");
+    let readable = s.log_sources.iter().filter(|l| l.readable).count();
+    let linked = s.resources.iter().filter(|r| r.logs.is_some()).count();
+    let sites = s.resources.iter().filter(|r| r.address.is_some()).count();
+    eprintln!("[lamplighter] log sources {readable} readable of {}, apps linked to logs {linked} of {sites}", s.log_sources.len());
+    eprintln!("[lamplighter] runtimes {runtimes:?}");
+    eprintln!("[lamplighter] levels {levels:?}");
+    eprintln!("[lamplighter] kinds {kinds:?}");
+    eprintln!("[lamplighter] issues {issues:?}");
+    let vaults = s.resources.iter().filter(|r| r.kind == model::ResourceKind::KeyVault).count();
+    let listed: Vec<usize> = s.resources.iter().filter_map(|r| r.vault_items.as_ref().map(|v| v.len())).collect();
+    eprintln!("[lamplighter] vault items {} listed in {} of {vaults} vaults", listed.iter().sum::<usize>(), listed.len());
+}
+
+/// Your limits: the defaults and each resource's own.
+#[tauri::command]
+async fn get_limits(limits: State<'_, LimitStore>) -> Result<limits::LimitSet, AppError> {
+    Ok(limits.all().await)
+}
+
+/// New defaults; None goes back to Lamplighter's own. Returns everything, checked, as saved.
+#[tauri::command]
+async fn set_limits(defaults: Option<limits::Limits>, limits: State<'_, LimitStore>) -> Result<limits::LimitSet, AppError> {
+    limits.set_defaults(defaults).await
+}
+
+/// One resource's own limits; None goes back to the defaults.
+#[tauri::command]
+async fn set_resource_limits(resource_id: String, overrides: Option<limits::Overrides>, limits: State<'_, LimitStore>) -> Result<limits::LimitSet, AppError> {
+    limits.set_resource(&resource_id, overrides).await
+}
+
+/// One account's watch list.
+#[tauri::command]
+async fn get_watch(tenant_id: String, watch: State<'_, WatchStore>) -> Result<watch::Watch, AppError> {
+    Ok(watch.get(&tenant_id).await)
+}
+
+/// Saves one account's watch list, checked; returns it as saved. The window runs a check after.
+#[tauri::command]
+async fn set_watch(tenant_id: String, list: watch::Watch, watch: State<'_, WatchStore>) -> Result<watch::Watch, AppError> {
+    watch.set(&tenant_id, list).await
+}
+
+/// Common resource types in words ("microsoft.storage/storageaccounts" → "Storage account"), for the watch list.
+#[tauri::command]
+fn watch_type_names() -> std::collections::BTreeMap<&'static str, &'static str> {
+    watch::TYPE_NAMES.iter().copied().collect()
+}
+
+/// Finds resource groups, types and resources to add to the watch list, with the person's own access.
+#[tauri::command]
+async fn azure_find(
+    tenant_id: String,
+    text: String,
+    tokens: State<'_, TokenCache>,
+    tenants: State<'_, TenantList>,
+    cache: State<'_, Cache>,
+) -> Result<watch::Found, AppError> {
+    let Some(text) = watch::clean_search(&text) else {
+        return Err(AppError::new(ErrorKind::BadSearch, "azure_find: search text must be 2 to 80 letters, digits, spaces or - _ . ( ) /"));
+    };
+    let tenant = tenants.find(&cache, &tenant_id, false).await?;
+    let arm = Arm::new(tokens.token(&tenant.id, Audience::Arm).await?).map_err(AppError::from_az)?;
+    let subscriptions: Vec<(String, String)> = tenant.subscriptions.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    watch::find(&arm, &subscriptions, &text).await.map_err(AppError::from_az)
 }
 
 /// Restarts, stops or starts one site or deployment slot. The window asks first; this side
@@ -380,18 +598,27 @@ async fn set_nickname(resource_id: String, name: Option<String>, names: State<'_
 /// resource and which view; the URL itself is built here, so the page can't open anything else.
 #[tauri::command]
 fn open_link(app: AppHandle, tenant_id: String, resource_id: String, link: String, address: Option<String>) -> Result<(), AppError> {
+    let url = link_url(&tenant_id, &resource_id, &link, address)?;
+    app.opener().open_url(url, None::<&str>).map_err(|e| AppError::new(ErrorKind::Unexpected, e))
+}
+
+/// Where a button goes: a page of the Azure portal for the resource, or an app's own site. Every
+/// part that comes from the page is checked, so nothing else can be opened.
+fn link_url(tenant_id: &str, resource_id: &str, link: &str, address: Option<String>) -> Result<String, AppError> {
     let invalid = |what: &str| AppError::new(ErrorKind::InvalidRequest, what.to_string());
     let arm_id = resource_id.starts_with("/subscriptions/")
         && resource_id.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.()".contains(c));
     let safe_tenant = !tenant_id.is_empty() && tenant_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !safe_tenant || (!arm_id && !["credentials", "apiPermissions", "exposeApi"].contains(&link.as_str())) {
+    if !safe_tenant || (!arm_id && !["credentials", "apiPermissions", "exposeApi"].contains(&link)) {
         return Err(invalid("open_link: bad resource or tenant id"));
     }
-    let url = match link.as_str() {
+    let url = match link {
         "portal" => format!("https://portal.azure.com/#@{tenant_id}/resource{resource_id}/overview"),
         "logStream" => format!("https://portal.azure.com/#@{tenant_id}/resource{resource_id}/logStream"),
         "metrics" => format!("https://portal.azure.com/#@{tenant_id}/resource{resource_id}/metrics"),
         "secrets" => format!("https://portal.azure.com/#@{tenant_id}/resource{resource_id}/secrets"),
+        // "Diagnose and solve problems"
+        "diagnose" => format!("https://portal.azure.com/#@{tenant_id}/resource{resource_id}/troubleshoot"),
         "credentials" => {
             let app_id = resource_id.strip_prefix("/applications/").unwrap_or_default();
             let guid = app_id.len() == 36 && app_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
@@ -426,7 +653,7 @@ fn open_link(app: AppHandle, tenant_id: String, resource_id: String, link: Strin
         }
         _ => return Err(invalid("open_link: unknown link")),
     };
-    app.opener().open_url(url, None::<&str>).map_err(|e| AppError::new(ErrorKind::Unexpected, e))
+    Ok(url)
 }
 
 /// The B2C directories in the tenant's subscriptions, and the ones your account belongs to (an
@@ -644,7 +871,17 @@ macro_rules! handlers {
             app_info,
             set_appearance,
             azure_tenants,
+            cached_tenants,
+            cached_check,
             azure_check,
+            azure_rescore,
+            azure_find,
+            get_limits,
+            set_limits,
+            set_resource_limits,
+            get_watch,
+            set_watch,
+            watch_type_names,
             site_action,
             search_logs,
             run_kql,
@@ -675,6 +912,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(alerts::Clicks::default())
         .manage(TokenCache::default())
+        .manage(TenantList::default())
+        .manage(LastChecks::default())
         .manage(KnownSites::default())
         .manage(KnownLogSources::default())
         .manage(KnownVaultItems::default())
@@ -704,6 +943,9 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             app.manage(Nicknames::load(dir.join("nicknames.json")));
+            app.manage(LimitStore::load(dir.join("limits.json")));
+            app.manage(WatchStore::load(dir.join("watch.json")));
+            app.manage(Cache::new(dir.join("cache")));
             let backdrop = apply_backdrop(app.handle());
             app.manage(Backdrop(backdrop));
             build_tray(app.handle())?;
@@ -726,4 +968,30 @@ pub fn run() {
                 show_main(_app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_url;
+
+    const TENANT: &str = "00000000-0000-0000-0000-0000000000a1";
+    const SITE: &str = "/subscriptions/s1/resourceGroups/rg-sample/providers/Microsoft.Web/sites/tuition-api";
+
+    #[test]
+    fn diagnose_opens_diagnose_and_solve_problems() {
+        assert_eq!(
+            link_url(TENANT, SITE, "diagnose", None).unwrap(),
+            format!("https://portal.azure.com/#@{TENANT}/resource{SITE}/troubleshoot")
+        );
+        assert!(link_url(TENANT, SITE, "portal", None).unwrap().ends_with("/overview"));
+    }
+
+    #[test]
+    fn only_checked_ids_and_known_pages_open() {
+        assert!(link_url(TENANT, "/subscriptions/s1/../../evil?x=1", "diagnose", None).is_err());
+        assert!(link_url("tenant/../x", SITE, "diagnose", None).is_err());
+        assert!(link_url(TENANT, SITE, "somewhere", None).is_err());
+        assert!(link_url(TENANT, SITE, "site", Some("evil.example/path".into())).is_err());
+        assert_eq!(link_url(TENANT, SITE, "site", Some("tuition-api.azurewebsites.net".into())).unwrap(), "https://tuition-api.azurewebsites.net/");
+    }
 }

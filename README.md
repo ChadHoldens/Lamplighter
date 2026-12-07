@@ -32,7 +32,7 @@
   <img alt="Lamplighter's Azure tab: resources grouped by subscription with problems first, and the selected app's issues in the panel on the right" src="docs/images/overview-light.webp">
 </picture>
 
-Lamplighter finds every App Service, Function App, App Service plan, SQL Managed Instance, Logic App, Data Factory, Key Vault and app registration your Azure account can see. It checks them every 15 minutes and puts whatever's wrong at the top. It signs in with your own `az login`, mostly just reads, and keeps no credentials of its own.
+Lamplighter finds every App Service, Function App, App Service plan, SQL Managed Instance, Logic App, Data Factory, Key Vault and app registration your Azure account can see, and anything else you add to its watch list. It checks them every 15 minutes and puts whatever's wrong at the top. It signs in with your own `az login`, mostly just reads, and keeps no credentials of its own.
 
 <table>
   <tr>
@@ -75,6 +75,16 @@ Lamplighter finds every App Service, Function App, App Service plan, SQL Managed
       A Mac look and a Windows look with Mica on Windows 11, each in light and dark, meeting WCAG 2.2 AA contrast.
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <strong>Watch anything</strong><br>
+      Add resource groups, types or single resources to a watch list, set your own limits (50% CPU instead of 80%), and open the portal's Diagnose and solve problems in one click.
+    </td>
+    <td valign="top">
+      <strong>Quick to get around</strong><br>
+      Last time's cards the moment it opens, ⌘K (Ctrl+K) to jump to any resource, view or command, and the arrow keys to move between cards.
+    </td>
+  </tr>
 </table>
 
 ## Install
@@ -96,7 +106,7 @@ Paste a correlation ID, operation ID or request ID, and Lamplighter searches eve
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.webp">
-  <img alt="A failed request's flow: the timeout exception and its stack frames, then the start of the timeline" src="docs/images/flow-light.webp">
+  <img alt="A failed request's flow, found by its operation ID: what it was, how long it took and where it failed, then the timeout exception" src="docs/images/flow-light.webp">
 </picture>
 
 ### Log Search and KQL
@@ -117,13 +127,31 @@ Every vault's secrets, keys and certificates, with their expiry dates, content t
   <img alt="A Key Vault's issues and its list of items, each with its type, expiry date and tags" src="docs/images/vault-light.webp">
 </picture>
 
+### Watch list
+
+Choose what Lamplighter checks in each account. Type part of a resource group, a type or a name, and add what it finds. Types Lamplighter has no checks of its own for get a card with Azure Resource Health and a **Diagnose** button. **Only This List** checks just what's on it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/watch-dark.webp">
+  <img alt="The Watch List: a search for storage offering storage account types and single storage accounts, each with Add, above the two entries on the list so far" src="docs/images/watch-light.webp">
+</picture>
+
+### Go to anything
+
+Press ⌘K on a Mac, or Ctrl+K on Windows, and type a few letters of a resource, server, view, account or command. Letters only have to come in order, so "tapi" finds tuition-api.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/palette-dark.webp">
+  <img alt="The quick jump box over the cards: a few letters typed, and the matching resources with their types and resource groups" src="docs/images/palette-light.webp">
+</picture>
+
 ### Settings and alerts
 
-Choose the appearance, the card layout, and whether to get an alert for every new problem, only when something is down, or none at all.
+Choose the appearance, the card layout, whether to get an alert for every new problem, only when something is down, or none at all, and when CPU, memory, storage, server errors and expiry dates count as a problem.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.webp">
-  <img alt="The Settings dialog: Appearance and Alerts as tiles with icons, a Grid or Card list toggle, and About" src="docs/images/settings-light.webp">
+  <img alt="The Settings dialog, with General, Alerts, Limits and About on the left, and General showing the appearance tiles, the card layout and the keyboard shortcuts" src="docs/images/settings-light.webp">
 </picture>
 
 <sub>All screenshots use made-up sample data.</sub>
@@ -138,14 +166,19 @@ Choose the appearance, the card layout, and whether to get an alert for every ne
 | Key Vaults | Expiry dates of secrets, certificates and keys: urgent if expired in the last 30 days or expiring within 7, a warning within 30. Anything expiring within 90 days is listed. Disabled items, and the secret and key a certificate manages for itself, are skipped. |
 | App registrations you own | Client secret and certificate expiry, with the same thresholds. A credential that's expiring isn't raised when a newer one on the same app lasts past 30 days, since that's a rotation in progress. |
 | Logic Apps, Data Factory | Resource Health only, for now. |
+| Anything else on your watch list | Resource Health, where it is, and a link to the portal. Add resource groups, types or single resources from **Watch List**. |
 | Certificates | Matched to apps by the thumbprint in each app's SSL bindings, so old copies left behind after a renewal don't raise alarms. Certificates no app uses get a quiet "Not in use" card. |
+
+The thresholds above are Lamplighter's defaults. **Settings → Limits** changes them for every card, and a plan, app or SQL managed instance can have its own, for example 50% CPU instead of 80%.
+
+Every resource but certificates and app registrations has a **Diagnose** button for the portal's **Diagnose and solve problems**, and it's on the card itself when something's wrong.
 
 ## Your access, nobody else's
 
 - **Your own sign-in.** You see only what Azure lets your account read. Lamplighter has no login of its own and stores no credentials: it asks the Azure CLI for a short-lived token and keeps it in memory.
 - **Reader is enough** for every check. Key Vault dates also need a data-plane role such as **Key Vault Reader**, which can't see secret values. Restart, Stop and Start need **Website Contributor** on the app.
 - **Secrets are never read.** Key Vault and Microsoft Graph are only asked for lists, which carry names and dates but no values.
-- **What you find stays with you.** Log text and search results stay in the window and aren't saved, and your own names for resources are kept only on your computer.
+- **What you find stays with you.** Log text and search results stay in the window and aren't saved. Your own names, watch lists and limits are kept only on your computer, and so is the last check of each account, for a quick start (without Key Vault item names).
 
 More in the [guide](docs/GUIDE.md#who-sees-what).
 
@@ -168,6 +201,10 @@ The [guide](docs/GUIDE.md#running-it) covers the Windows build, the Local tab fo
 Lamplighter is free. If it saves you a trip to the Azure portal, you can buy me a Rockstar.
 
 <a href="https://github.com/sponsors/ChadHoldens"><img alt="Buy me a Rockstar" src="https://img.shields.io/badge/Buy%20me%20a%20Rockstar-b45309?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white"></a>
+
+## Thanks
+
+To [u/NinjaFragrant7710](https://www.reddit.com/user/NinjaFragrant7710/) for the idea of watching more kinds of resources, and [u/berndverst](https://www.reddit.com/user/berndverst/) for the idea of linking to Diagnose and solve problems.
 
 ## Licence
 

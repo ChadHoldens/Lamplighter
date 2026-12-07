@@ -1,6 +1,6 @@
 // The bridge to the Rust side. Opened outside the app (npm run preview), it serves
 // made-up sample data instead, so the design can be checked in a plain browser.
-import { SAMPLE_TENANTS, sampleSnapshot, sampleLogs, sampleKql, sampleKqlStarter, sampleFlow, sampleIdentity, SAMPLE_SERVERS, sampleServerHealth, SAMPLE_ACTION_LINES, SAMPLE_ACTION_RESULTS, sampleActivity } from './sample-data.js';
+import { SAMPLE_TENANTS, sampleSnapshot, sampleFind, DEFAULT_LIMITS, SAMPLE_TYPE_NAMES, sampleLogs, sampleKql, sampleKqlStarter, sampleFlow, sampleIdentity, SAMPLE_SERVERS, sampleServerHealth, SAMPLE_ACTION_LINES, SAMPLE_ACTION_RESULTS, sampleActivity } from './sample-data.js';
 
 const tauri = window.__TAURI__;
 export const isApp = Boolean(tauri?.core?.invoke);
@@ -18,14 +18,175 @@ export function setAppearance(theme) {
   if (isApp) call('set_appearance', { theme }).catch(() => {});
 }
 
-export async function tenants() {
-  return isApp ? call('azure_tenants') : SAMPLE_TENANTS;
+// ---------- The preview's stand-ins for the app-data folder ----------
+
+const PREVIEW_CACHE = 'lamplighter.preview.cache.';
+const PREVIEW_LIMITS = 'lamplighter.preview.limits';
+const PREVIEW_WATCH = 'lamplighter.preview.watch.';
+
+function previewRead(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-export async function check(tenantId) {
-  if (isApp) return call('azure_check', { tenantId });
-  await pause(700);
-  return sampleSnapshot(tenantId);
+function previewWrite(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* preview only */
+  }
+}
+
+export async function tenants() {
+  if (isApp) return call('azure_tenants');
+  // ?slow in the preview's address makes the account list (and the check) take as long as a real first start.
+  if (previewSlow) await pause(900);
+  previewWrite(`${PREVIEW_CACHE}tenants`, SAMPLE_TENANTS);
+  return SAMPLE_TENANTS;
+}
+
+/** The accounts from last time, kept on this computer: null the very first time. */
+export async function cachedTenants() {
+  return isApp ? call('cached_tenants') : previewRead(`${PREVIEW_CACHE}tenants`, null);
+}
+
+/** One account's last check, kept on this computer (without Key Vault item names): null if there isn't one. */
+export async function cachedCheck(tenantId) {
+  return isApp ? call('cached_check', { tenantId }) : previewRead(PREVIEW_CACHE + tenantId, null);
+}
+
+const previewSlow = !isApp && new URLSearchParams(globalThis.location?.search ?? '').has('slow');
+const progressHandlers = [];
+
+/**
+ * Each check's progress: { tenantId, checkId, stage, resources, pending, appsLater }. First
+ * stage "listed" (every card, as far as Resource Graph tells, with the ids still being read in
+ * `pending`), then "resource" with one finished card at a time.
+ */
+export function onCheckProgress(handler) {
+  if (isApp) tauri.event.listen('azure-progress', (e) => handler(e.payload));
+  else progressHandlers.push(handler);
+}
+
+function previewSnapshot(tenantId) {
+  return sampleSnapshot(tenantId, { limits: previewLimits(), watch: previewRead(PREVIEW_WATCH + tenantId, { only: false, rules: [] }) });
+}
+
+/** Checks the account; progress arrives through onCheckProgress tagged with `checkId`. `fresh` re-reads az account list. */
+export async function check(tenantId, checkId = 0, fresh = false) {
+  if (isApp) return call('azure_check', { tenantId, checkId, fresh });
+  // The preview plays a check out as the app does: the list first, then each card as it's read.
+  const final = previewSnapshot(tenantId);
+  const send = (event) => progressHandlers.forEach((fn) => fn({ tenantId, checkId, pending: [], appsLater: false, ...event }));
+  const slowKinds = new Set(['appService', 'functionApp', 'appServicePlan', 'sqlManagedInstance', 'keyVault']);
+  const slow = final.resources.filter((r) => slowKinds.has(r.kind));
+  await pause(previewSlow ? 1600 : 450);
+  send({
+    stage: 'listed',
+    resources: final.resources.filter((r) => r.kind !== 'appRegistration').map((r) => (slowKinds.has(r.kind) ? { ...r, stats: r.stats.map((st) => ({ ...st, value: '—', level: 'ok' })), rings: [], hourly: [], vaultItems: undefined } : r)),
+    pending: slow.map((r) => r.id),
+    appsLater: final.resources.some((r) => r.kind === 'appRegistration'),
+  });
+  for (const r of [...slow].sort(() => Math.random() - 0.5)) {
+    await pause((previewSlow ? 400 : 120) + Math.random() * (previewSlow ? 900 : 380));
+    send({ stage: 'resource', resources: [r] });
+  }
+  await pause(250);
+  previewWrite(PREVIEW_CACHE + tenantId, { ...final, resources: final.resources.map(({ vaultItems, ...r }) => r) });
+  return final;
+}
+
+/** The last check scored again against your limits, without asking Azure; null if there's nothing to re-score yet. */
+export async function rescore(tenantId) {
+  if (isApp) return call('azure_rescore', { tenantId });
+  return previewSnapshot(tenantId);
+}
+
+// ---------- Your limits ----------
+
+const whole = (v, low, high) => (Number.isFinite(v) ? Math.min(high, Math.max(low, Math.round(v))) : low);
+const band = (b, low, high) => {
+  const [a, z] = [whole(b.warning, low, high), whole(b.urgent, low, high)];
+  return { warning: Math.min(a, z), urgent: Math.max(a, z) };
+};
+const errorBand = (b) => {
+  const warning = whole(b.warning, 1, 1e6);
+  if (b.urgent == null) return { warning, urgent: null };
+  const urgent = whole(b.urgent, 1, 1e6);
+  return { warning: Math.min(warning, urgent), urgent: Math.max(warning, urgent) };
+};
+const dayBand = (b) => {
+  const [a, z] = [whole(b.warning, 1, 90), whole(b.urgent, 1, 90)];
+  return { warning: Math.max(a, z), urgent: Math.min(a, z) };
+};
+
+function previewLimits() {
+  return previewRead(PREVIEW_LIMITS, { defaults: DEFAULT_LIMITS, resources: {} });
+}
+
+/** { defaults: { cpu, memory, storage, errors, expiry }, resources: { lower-cased id: overrides } } */
+export async function limits() {
+  return isApp ? call('get_limits') : previewLimits();
+}
+
+/** New defaults (null for Lamplighter's own). Resolves to every limit, checked, as saved. */
+export async function setLimits(defaults) {
+  if (isApp) return call('set_limits', { defaults });
+  const d = defaults ?? DEFAULT_LIMITS;
+  const set = { ...previewLimits(), defaults: { cpu: band(d.cpu, 1, 100), memory: band(d.memory, 1, 100), storage: band(d.storage, 1, 100), errors: errorBand(d.errors), expiry: dayBand(d.expiry) } };
+  previewWrite(PREVIEW_LIMITS, set);
+  return set;
+}
+
+/** One resource's own limits ({ cpu?, memory?, storage?, errors? }), or null to use the defaults. */
+export async function setResourceLimits(resourceId, overrides) {
+  if (isApp) return call('set_resource_limits', { resourceId, overrides });
+  const set = previewLimits();
+  const key = resourceId.toLowerCase();
+  const clean = {};
+  for (const k of ['cpu', 'memory', 'storage']) if (overrides?.[k]) clean[k] = band(overrides[k], 1, 100);
+  if (overrides?.errors) clean.errors = errorBand(overrides.errors);
+  if (Object.keys(clean).length) set.resources[key] = clean;
+  else delete set.resources[key];
+  previewWrite(PREVIEW_LIMITS, set);
+  return set;
+}
+
+// ---------- Your watch list ----------
+
+/** { only, rules: [{ kind: 'group' | 'type' | 'resource', … }] } for one account. */
+export async function watchList(tenantId) {
+  return isApp ? call('get_watch', { tenantId }) : previewRead(PREVIEW_WATCH + tenantId, { only: false, rules: [] });
+}
+
+/** Saves one account's watch list; resolves to it as saved (checked, without repeats). */
+export async function setWatchList(tenantId, list) {
+  if (isApp) return call('set_watch', { tenantId, list });
+  const seen = new Set();
+  const rules = list.rules.filter((r) => {
+    const key = JSON.stringify([r.kind, (r.subscriptionId ?? '').toLowerCase(), (r.resourceGroup ?? r.resourceType ?? r.id ?? '').toLowerCase()]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const saved = { only: Boolean(list.only), rules };
+  previewWrite(PREVIEW_WATCH + tenantId, saved);
+  return saved;
+}
+
+/** Common resource types in words: { 'microsoft.storage/storageaccounts': 'Storage account', … }. */
+export async function typeNames() {
+  return isApp ? call('watch_type_names') : SAMPLE_TYPE_NAMES;
+}
+
+/** Resource groups, types and resources matching `text`, with your own access: { groups, types, resources }. */
+export async function findResources(tenantId, text) {
+  if (isApp) return call('azure_find', { tenantId, text });
+  await pause(350);
+  return sampleFind(tenantId, text);
 }
 
 export async function openLink(tenantId, resource, link) {
