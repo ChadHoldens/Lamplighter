@@ -1,7 +1,9 @@
 import { h, s } from './dom.js';
+import { morph } from './morph.js';
 import { icon, kindIcon } from './icons.js';
 import * as api from './api.js';
 import { lighthouse } from './lighthouse.js';
+import { setUpTips } from './tips.js';
 
 const RANK = { unknown: 0, ok: 1, warning: 2, error: 3 };
 const BADGE = { ok: 'Healthy', warning: 'Needs Attention', error: 'Down', unknown: 'Not Checked' };
@@ -15,6 +17,7 @@ const KINDS = [
   ['dataFactory', 'Data Factories'],
   ['keyVault', 'Key Vaults'],
   ['certificate', 'Certificates'],
+  ['other', 'Other Resources'],
   ['appRegistration', 'App Registrations'],
 ];
 const STATUSES = [
@@ -28,6 +31,7 @@ const LINKS = {
   logStream: ['Log Stream', 'terminal'],
   metrics: ['Metrics', 'metrics'],
   portal: ['Portal', 'portal'],
+  diagnose: ['Diagnose', 'wrench'],
   secrets: ['Secrets', 'key'],
   credentials: ['Credentials', 'key'],
   apiPermissions: ['API permissions', 'portal'],
@@ -75,7 +79,7 @@ const LOG_RANGES = [
 ];
 const SEVERITY = ['Verbose', 'Information', 'Warning', 'Error', 'Critical'];
 /** Inputs whose focus survives a re-render (typing, then pressing Return). */
-const KEEP_FOCUS = ['log-text', 'kql-text', 'flow-id', 'flow-id-again', 'vault-filter'];
+const KEEP_FOCUS = ['log-text', 'kql-text', 'flow-id', 'flow-id-again', 'vault-filter', 'watch-text'];
 const KQL_RANGES = [...LOG_RANGES, ['30d', 'Last 30 days']];
 /** Kusto types shown right-aligned. */
 const KQL_NUMBERS = new Set(['long', 'int', 'real', 'decimal']);
@@ -156,7 +160,21 @@ const state = {
   subscription: null,
   snapshot: null,
   checking: false,
+  /** Lower-cased ids of cards still being read in this check: each shows a small loader. */
+  pending: new Set(),
+  /** The cards on screen are last time's, kept on this computer, and this check hasn't listed yet. */
+  fromCache: false,
+  /** A check of this account finished in this session (Log Search knows its sources). */
+  live: false,
   error: null,
+  /** Your limits: { defaults, resources: { lower-cased id: overrides } }. */
+  limits: null,
+  /** This account's watch list: { only, rules }. */
+  watch: { only: false, rules: [] },
+  /** Resource types in words, for the watch list. */
+  typeNames: {},
+  /** The watch list's search: { text, loading, result, error }. */
+  watchFind: freshWatchFind(),
   status: 'all',
   kind: null,
   search: '',
@@ -180,6 +198,9 @@ const state = {
   flow: freshFlow(),
 };
 let searchSeq = 0;
+let checkSeq = 0;
+/** The check whose progress the window is showing: { id, tenantId }. */
+let activeCheck = null;
 let kqlSeq = 0;
 let flowSeq = 0;
 
@@ -318,12 +339,19 @@ function chooseSubscription(id) {
   state.subscription = id || null;
   remember(SUBSCRIPTION_KEY + state.tenantId, state.subscription ?? '');
   state.view = 'resources';
-  const list = visible();
-  if (!list.some((r) => r.id === state.selectedId)) {
-    state.selectedId = list[0]?.id ?? null;
-    resetDetailScroll = true;
-  }
+  selectionInView();
   render();
+}
+
+/** After a filter changes: if the selected card is no longer shown, the first one that is gets
+ *  selected, so the detail panel never shows a resource the cards don't. */
+function selectionInView() {
+  const list = visible();
+  if (!list.length || list.some((r) => r.id === state.selectedId)) return;
+  state.selectedId = list[0].id;
+  state.renaming = null;
+  state.vaultFilter = '';
+  resetDetailScroll = true;
 }
 
 function visible() {
@@ -392,24 +420,80 @@ function dot(level, big = false) {
   return h('span', { class: `dot ${level}${big ? ' big' : ''}`, role: 'img', 'aria-label': DOT_LABEL[level] ?? 'Unknown' });
 }
 
-let toastTimer = null;
-/** A short message at the bottom of the window. With `action` ({ label, onClick }), a button too, and longer to read it. */
+// Toasts: short messages at the bottom of the window, newest at the bottom, three at most. They
+// wait while the pointer is over them. The stack is a popover, so it shows above a dialog too.
+
+const TOAST_MAX = 3;
+const TOAST_MS = 6000;
+const TOAST_ACTION_MS = 12000;
+let toastStack = null;
+let toastsPaused = false;
+
+function toastHolder() {
+  if (toastStack?.isConnected) return toastStack;
+  toastStack = h('div', { class: 'toasts', 'aria-live': 'polite' });
+  if ('popover' in HTMLElement.prototype) toastStack.popover = 'manual';
+  toastStack.addEventListener('pointerenter', () => {
+    toastsPaused = true;
+    for (const t of toastStack.children) t.pause?.();
+  });
+  toastStack.addEventListener('pointerleave', () => {
+    toastsPaused = false;
+    for (const t of toastStack.children) t.resume?.();
+  });
+  document.body.append(toastStack);
+  return toastStack;
+}
+
+function dismissToast(el) {
+  if (!el.isConnected || el.classList.contains('leaving')) return;
+  clearTimeout(el.timer);
+  if (!motionOk()) {
+    el.remove();
+    return;
+  }
+  el.classList.add('leaving');
+  setTimeout(() => el.remove(), 180);
+}
+
+/** A short message. With `action` ({ label, onClick }), a button too (Undo, say), and longer to read it. */
 function toast(text, action = null) {
-  document.querySelector('.toast')?.remove();
-  const el = h('div', { class: `toast${action ? ' with-action' : ''}`, role: 'status' }, h('span', {}, text));
+  const stack = toastHolder();
+  // The same message again replaces the one showing.
+  for (const t of stack.children) if (t.dataset.text === text) t.remove();
+  const el = h('div', { class: `toast${action ? ' with-action' : ''}`, role: 'status', 'data-text': text }, h('span', { class: 'toast-text' }, text));
   if (action) {
     el.append(h('button', {
       type: 'button',
       class: 'secondary-btn small',
       onClick: () => {
-        el.remove();
+        dismissToast(el);
         action.onClick();
       },
     }, action.label));
   }
-  document.body.append(el);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.remove(), action ? 15000 : 6000);
+  el.append(h('button', { type: 'button', class: 'toast-close', 'aria-label': 'Dismiss', onClick: () => dismissToast(el) }, icon('close', 12)));
+  let left = action ? TOAST_ACTION_MS : TOAST_MS;
+  let since = Date.now();
+  el.pause = () => {
+    clearTimeout(el.timer);
+    left -= Date.now() - since;
+  };
+  el.resume = () => {
+    since = Date.now();
+    clearTimeout(el.timer);
+    el.timer = setTimeout(() => dismissToast(el), Math.max(left, 1500));
+  };
+  stack.append(el);
+  const live = [...stack.children].filter((t) => !t.classList.contains('leaving'));
+  for (const old of live.slice(0, Math.max(0, live.length - TOAST_MAX))) dismissToast(old);
+  if (toastsPaused) el.pause();
+  else el.resume();
+  // Back on top of anything opened since (a dialog).
+  if (stack.popover) {
+    if (stack.matches(':popover-open')) stack.hidePopover();
+    stack.showPopover();
+  }
 }
 
 /** A modal "are you sure?". Cancel has focus, so Return or Escape never does the risky thing by accident. */
@@ -459,7 +543,7 @@ function closeMenu({ restoreFocus = true } = {}) {
  * A button that opens a menu. Items: { label, glyph, onSelect, disabled, danger, hint }, 'separator',
  * or { heading }. Arrow keys move through it, Return chooses, Escape closes.
  */
-function menuButton({ id, label, glyph, items, className, ariaLabel }) {
+function menuButton({ id, label, glyph, items, className, ariaLabel, tip, focusOnOpen = 'first' }) {
   const btn = h('button', {
     id,
     type: 'button',
@@ -467,16 +551,17 @@ function menuButton({ id, label, glyph, items, className, ariaLabel }) {
     'aria-haspopup': 'menu',
     'aria-expanded': 'false',
     'aria-label': ariaLabel,
-    title: ariaLabel,
+    title: tip ?? ariaLabel,
+    // The button on screen, not `btn`: a redraw keeps the one on screen and drops the one just built.
     onClick: (e) => {
       e.stopPropagation();
       if (openMenuState?.anchorId === id) closeMenu();
-      else openMenu(btn, id, items, 'first');
+      else openMenu(e.currentTarget, id, items, focusOnOpen);
     },
     onKeydown: (e) => {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
       e.preventDefault();
-      openMenu(btn, id, items, e.key === 'ArrowUp' ? 'last' : 'first');
+      openMenu(e.currentTarget, id, items, focusOnOpen === 'checked' ? 'checked' : e.key === 'ArrowUp' ? 'last' : 'first');
     },
   }, glyph ? icon(glyph, 16) : null, label);
   return btn;
@@ -485,25 +570,34 @@ function menuButton({ id, label, glyph, items, className, ariaLabel }) {
 function openMenu(anchor, anchorId, items, focus) {
   closeMenu({ restoreFocus: false });
   const choices = [];
+  let checkedChoice = null;
   const el = h('div', { class: 'menu', role: 'menu', 'aria-label': anchor.getAttribute('aria-label') || anchor.textContent.trim() },
     items.filter(Boolean).map((item) => {
       if (item === 'separator') return h('div', { class: 'menu-sep', role: 'separator' });
       if (item.heading) return h('div', { class: 'menu-heading', role: 'presentation' }, item.heading);
+      const radio = item.checked != null;
       const b = h('button', {
         type: 'button',
-        class: `menu-item${item.danger ? ' danger' : ''}`,
-        role: 'menuitem',
+        class: `menu-item${item.danger ? ' danger' : ''}${item.sub ? ' two-line' : ''}`,
+        role: radio ? 'menuitemradio' : 'menuitem',
+        'aria-checked': radio ? String(Boolean(item.checked)) : null,
         tabindex: '-1',
         title: item.hint,
         'aria-disabled': item.disabled ? 'true' : null,
+        'data-label': item.label.toLowerCase(),
         onClick: (e) => {
           e.stopPropagation();
           if (item.disabled) return;
           closeMenu();
           item.onSelect();
         },
-      }, item.glyph ? icon(item.glyph, 15) : h('span', { class: 'menu-glyph-space' }), h('span', {}, item.label));
+      },
+      radio ? h('span', { class: 'menu-check' }, item.checked ? icon('check', 14) : null) : item.glyph ? icon(item.glyph, 15) : h('span', { class: 'menu-glyph-space' }),
+      h('span', { class: 'menu-label' }, h('span', { class: 'menu-name' }, item.label), item.sub ? h('span', { class: 'menu-sub' }, item.sub) : null),
+      item.badge ? h('span', { class: `pill${item.badgeLevel === 'error' ? ' error' : ''}` }, item.badge) : null,
+      item.count != null ? h('span', { class: 'menu-count' }, String(item.count)) : null);
       if (!item.disabled) choices.push(b);
+      if (item.checked) checkedChoice = b;
       return b;
     }));
   document.body.append(el);
@@ -519,6 +613,20 @@ function openMenu(anchor, anchorId, items, focus) {
     const i = choices.indexOf(document.activeElement);
     choices[(i + by + choices.length) % choices.length].focus();
   };
+  // Typing goes to the first item that starts with what's been typed in the last moment.
+  let typed = '';
+  let typedTimer = null;
+  const typeAhead = (ch) => {
+    clearTimeout(typedTimer);
+    typedTimer = setTimeout(() => { typed = ''; }, 700);
+    typed += ch.toLowerCase();
+    // The same letter again moves on to the next item starting with it.
+    const same = [...typed].every((c) => c === typed[0]);
+    const needle = same ? typed[0] : typed;
+    const from = Math.max(0, choices.indexOf(document.activeElement)) + (same ? 1 : 0);
+    const order = [...choices.slice(from), ...choices.slice(0, from)];
+    order.find((c) => c.dataset.label?.startsWith(needle))?.focus();
+  };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
@@ -526,6 +634,7 @@ function openMenu(anchor, anchorId, items, focus) {
     else if (e.key === 'Home') { e.preventDefault(); choices[0]?.focus(); }
     else if (e.key === 'End') { e.preventDefault(); choices.at(-1)?.focus(); }
     else if (e.key === 'Tab') closeMenu({ restoreFocus: false });
+    else if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); typeAhead(e.key); }
   };
   const away = () => closeMenu({ restoreFocus: false });
   const onDown = (e) => {
@@ -553,83 +662,258 @@ function openMenu(anchor, anchorId, items, focus) {
     },
   };
   anchor.setAttribute('aria-expanded', 'true');
-  (focus === 'last' ? choices.at(-1) : choices[0])?.focus();
+  (focus === 'checked' ? checkedChoice ?? choices[0] : focus === 'last' ? choices.at(-1) : choices[0])?.focus();
+  checkedChoice?.scrollIntoView({ block: 'nearest' });
 }
 
 // ---------- Data ----------
 
-async function loadTenants() {
-  try {
-    state.tenants = await api.tenants();
-    const saved = recall(TENANT_KEY);
-    // An alert clicked as Lamplighter started is about its own account.
-    const wanted = revealAfterCheck?.tenantId;
-    const pick = state.tenants.find((t) => t.id === wanted) ?? state.tenants.find((t) => t.id === saved) ?? state.tenants.find((t) => t.isDefault) ?? state.tenants[0];
-    state.tenantId = pick?.id ?? null;
-    state.subscription = state.tenantId ? savedSubscription(state.tenantId) : null;
-    state.error = null;
-  } catch (e) {
-    state.error = asError(e);
-  }
-  render();
-  if (state.tenantId) await runCheck();
+/** Which account to show: the one a clicked alert is about, then your last choice, then az's default. */
+function pickTenant(list) {
+  const saved = recall(TENANT_KEY);
+  const wanted = revealAfterCheck?.tenantId;
+  return list.find((t) => t.id === wanted) ?? list.find((t) => t.id === saved) ?? list.find((t) => t.isDefault) ?? list[0] ?? null;
 }
 
-async function runCheck() {
+/** Last time's cards, kept on this computer, on screen until each fresh one arrives. */
+function showFromCache(snapshot) {
+  state.snapshot = snapshot;
+  state.fromCache = true;
+  state.pending = new Set(snapshot.resources.map((r) => r.id.toLowerCase()));
+  if (!visible().some((r) => r.id === state.selectedId)) {
+    state.selectedId = visible()[0]?.id ?? null;
+    resetDetailScroll = true;
+  }
+}
+
+/**
+ * The accounts and the last check kept on this computer, shown the moment the window opens.
+ * Resolves to true when there's an account to start checking straight away.
+ */
+async function showCached() {
+  try {
+    const tenants = await api.cachedTenants();
+    const pick = Array.isArray(tenants) ? pickTenant(tenants) : null;
+    if (!pick) return false;
+    state.tenants = tenants;
+    state.tenantId = pick.id;
+    state.subscription = savedSubscription(pick.id);
+    loadWatch(pick.id);
+    const snapshot = await api.cachedCheck(pick.id);
+    if (snapshot?.resources && state.tenantId === pick.id && !state.snapshot) showFromCache(snapshot);
+    render();
+    return true;
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+}
+
+/** Fresh accounts from az. `check`: then check the chosen one (a check already under way isn't repeated). */
+async function loadTenants({ check = true } = {}) {
+  let switched = false;
+  try {
+    const list = await api.tenants();
+    state.tenants = list;
+    if (!list.some((t) => t.id === state.tenantId)) {
+      // The first start, or last time's account isn't signed in any more.
+      switched = Boolean(state.tenantId);
+      showTenant(pickTenant(list)?.id ?? null);
+    } else if (!state.checking) {
+      state.error = null;
+    }
+  } catch (e) {
+    if (!state.snapshot) state.error = asError(e);
+  }
+  render();
+  if ((check || switched) && state.tenantId) await runCheck();
+}
+
+/** One finished check (or the last one scored again against your limits). */
+function showSnapshot(snapshot) {
+  state.snapshot = snapshot;
+  state.fromCache = false;
+  state.live = true;
+  state.error = null;
+  if (state.logs.sourceId && !snapshot.logSources.some((s) => s.id === state.logs.sourceId && s.readable)) {
+    state.logs = freshLogs();
+  }
+  if (!visible().some((r) => r.id === state.selectedId)) {
+    state.selectedId = visible()[0]?.id ?? sorted(snapshot.resources)[0]?.id ?? null;
+    resetDetailScroll = true;
+  }
+  api.setAttention(attentionTotal());
+}
+
+/** After a watch list change, resources it brings in remember their issues instead of alerting. */
+let quietNewOnes = false;
+/** Your limits changed while a check was running: score it again once it's done. */
+let rescoreAfterCheck = false;
+/** The watch list changed while a check was running: check again once it's done. */
+let checkAgain = false;
+
+/** `fresh`: read az account list again too, as Check All does. */
+async function runCheck({ fresh = false } = {}) {
   if (!state.tenantId) {
     await loadTenants();
     return;
   }
   if (state.checking) return;
   const tenantId = state.tenantId;
+  const checkId = ++checkSeq;
+  const known = quietNewOnes ? new Set(resources().map((r) => r.id.toLowerCase())) : null;
+  quietNewOnes = false;
+  activeCheck = { id: checkId, tenantId };
   state.checking = true;
+  state.listed = false;
+  state.checkTotal = 0;
+  // Every card on screen is being read again: each shows a small loader until its fresh copy arrives.
+  state.pending = new Set(resources().map((r) => r.id.toLowerCase()));
   render();
   try {
-    const snapshot = await api.check(tenantId);
+    const snapshot = await api.check(tenantId, checkId, fresh);
     if (tenantId === state.tenantId) {
-      state.snapshot = snapshot;
-      state.error = null;
       state.running = {};
-      if (state.logs.sourceId && !snapshot.logSources.some((s) => s.id === state.logs.sourceId && s.readable)) {
-        state.logs = freshLogs();
-      }
-      if (!visible().some((r) => r.id === state.selectedId)) {
-        state.selectedId = visible()[0]?.id ?? sorted(snapshot.resources)[0]?.id ?? null;
-        resetDetailScroll = true;
-      }
-      api.setAttention(attentionTotal());
-      alertAzure(snapshot, tenantId);
+      showSnapshot(snapshot);
+      alertAzure(snapshot, tenantId, { known });
     }
   } catch (e) {
     if (tenantId === state.tenantId) state.error = asError(e);
   } finally {
+    activeCheck = null;
     state.checking = false;
+    if (tenantId === state.tenantId) state.pending = new Set();
     render();
     if (tenantId !== state.tenantId) runCheck(); // switched accounts mid-check
-    else if (revealAfterCheck?.tenantId === tenantId) {
-      const { id, summary } = revealAfterCheck;
-      revealAfterCheck = null;
-      revealResource(id, summary);
+    else if (checkAgain) {
+      checkAgain = false;
+      rescoreAfterCheck = false;
+      runCheck();
+    } else {
+      if (rescoreAfterCheck) {
+        rescoreAfterCheck = false;
+        rescore();
+      }
+      if (revealAfterCheck?.tenantId === tenantId) {
+        const { id, summary } = revealAfterCheck;
+        revealAfterCheck = null;
+        revealResource(id, summary);
+      }
     }
   }
 }
 
-function chooseTenant(id) {
+// ---------- A check, as it streams in ----------
+
+/** Progress from the running check: the card list first, then one finished card at a time. */
+function onCheckProgress(p) {
+  if (!activeCheck || p.checkId !== activeCheck.id || p.tenantId !== activeCheck.tenantId || p.tenantId !== state.tenantId) return;
+  if (p.stage === 'listed') applyListed(p);
+  else if (p.stage === 'resource') p.resources.forEach(applyResource);
+  scheduleCheckRender();
+}
+
+/** Resource Graph has answered: every card, with the ones still being read keeping last time's look until they're done. */
+function applyListed({ resources: listed, pending, appsLater }) {
+  const before = new Map(resources().map((r) => [r.id.toLowerCase(), r]));
+  const waiting = new Set(pending.map((id) => id.toLowerCase()));
+  const list = listed.map((r) => (waiting.has(r.id.toLowerCase()) ? before.get(r.id.toLowerCase()) ?? r : r));
+  // App registrations come from Microsoft Graph at the end: last time's stay until then.
+  if (appsLater) {
+    for (const r of before.values()) {
+      if (r.kind === 'appRegistration') {
+        list.push(r);
+        waiting.add(r.id.toLowerCase());
+      }
+    }
+  }
+  const tenant = currentTenant();
+  state.snapshot = {
+    ...(state.snapshot ?? { tenantId: state.tenantId, checkedAt: null, subscriptionCount: tenant?.subscriptions.length ?? 0, logSources: [], notes: [] }),
+    resources: list,
+  };
+  state.pending = waiting;
+  state.listed = true;
+  state.checkTotal = list.length;
+  state.fromCache = false;
+  if (!visible().some((r) => r.id === state.selectedId)) {
+    state.selectedId = visible()[0]?.id ?? null;
+    resetDetailScroll = true;
+  }
+}
+
+/** One resource's reads have finished. */
+function applyResource(fresh) {
+  if (!state.snapshot) return;
+  const key = fresh.id.toLowerCase();
+  const list = [...state.snapshot.resources];
+  const at = list.findIndex((r) => r.id.toLowerCase() === key);
+  const before = at === -1 ? null : list[at];
+  // A plan's app list and an app's log link are filled in when the whole check is done: keep last time's until then.
+  const card = { ...fresh, targets: fresh.targets.length ? fresh.targets : before?.targets ?? [], logs: fresh.logs ?? before?.logs ?? null };
+  if (at === -1) list.push(card);
+  else list[at] = card;
+  state.snapshot = { ...state.snapshot, resources: list };
+  state.pending.delete(key);
+}
+
+let checkRenderTimer = null;
+/** Cards arrive one at a time: the window is redrawn at most every 80 ms, and not while you're renaming something. */
+function scheduleCheckRender() {
+  if (checkRenderTimer) return;
+  checkRenderTimer = setTimeout(() => {
+    checkRenderTimer = null;
+    if (state.source !== 'azure' || state.renaming) return;
+    renderLayout();
+  }, 80);
+}
+
+function isPending(r) {
+  return state.pending.has(r.id.toLowerCase());
+}
+
+/** A small loader in place of a card's status dot while it's being read. */
+function loader(label = 'Checking…') {
+  return h('span', { class: 'spinner small loader', role: 'img', 'aria-label': label, title: label });
+}
+
+/** Everything that belongs to one account, cleared when you switch to another. */
+function showTenant(id) {
   state.tenantId = id;
-  remember(TENANT_KEY, id);
-  state.subscription = savedSubscription(id);
+  state.subscription = id ? savedSubscription(id) : null;
   state.snapshot = null;
+  state.fromCache = false;
+  state.live = false;
+  state.pending = new Set();
   state.selectedId = null;
   state.error = null;
   state.running = {};
   state.renaming = null;
-  state.view = 'resources';
+  if (state.view !== 'watch') state.view = 'resources';
   state.logs = freshLogs();
   state.flow = freshFlow();
   state.identity = {};
+  state.watch = { only: false, rules: [] };
+  state.watchFind = freshWatchFind();
   api.setAttention(0);
+  if (id) loadWatch(id);
+}
+
+async function chooseTenant(id) {
+  remember(TENANT_KEY, id);
+  showTenant(id);
   render();
   runCheck();
+  // Last time's cards for this account, while it's checked.
+  try {
+    const cached = await api.cachedCheck(id);
+    if (cached?.resources && state.tenantId === id && !state.snapshot) {
+      showFromCache(cached);
+      render();
+    }
+  } catch (e) {
+    console.error(e);
+  }
 }
 
 function readableSources() {
@@ -638,6 +922,11 @@ function readableSources() {
 
 /** Opens Log Search, optionally for one app ({ sourceId, role }), and searches. */
 function openLogs(preset) {
+  // Log Search only searches sources a check found in this session.
+  if (!state.live) {
+    toast(state.checking ? 'Log Search opens once this check has finished.' : 'Log Search opens once Lamplighter has checked this account.');
+    return;
+  }
   const previous = state.logs;
   state.view = 'logs';
   state.renaming = null;
@@ -822,17 +1111,36 @@ async function saveName(r, value) {
 
 // ---------- Toolbar ----------
 
-const searchInput = h('input', {
-  id: 'search',
-  type: 'search',
-  placeholder: 'Search resources…',
-  autocomplete: 'off',
-  spellcheck: 'false',
-  onInput: (e) => {
-    state.search = e.target.value;
-    renderLayout();
-  },
-});
+/** The toolbar's search box. Built fresh with each redraw; the redraw keeps the one on screen, focus and all. */
+function searchBox(label, placeholder) {
+  return h('div', { class: 'search' },
+    icon('search', 14),
+    h('label', { class: 'sr-only', for: 'search' }, label),
+    h('input', {
+      id: 'search',
+      type: 'search',
+      placeholder,
+      autocomplete: 'off',
+      spellcheck: 'false',
+      value: state.search,
+      onInput: (e) => {
+        state.search = e.target.value;
+        renderLayout();
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Escape' && e.target.value) {
+          e.preventDefault();
+          e.target.value = '';
+          state.search = '';
+          renderLayout();
+        }
+      },
+    }),
+    h('button', { type: 'button', class: 'kbd-chip', title: 'Go to anything: resources, views, accounts and commands', 'aria-label': `Quick jump (${shortcut('K')})`, onClick: () => openPalette() },
+      h('kbd', {}, shortcut('K'))));
+}
+
+const isSearching = () => document.activeElement?.id === 'search';
 
 function sourceTabs() {
   if (!localShown()) return null;
@@ -861,44 +1169,62 @@ function sourceTabs() {
 
 function tenantPicker() {
   if (state.tenants.length === 0) return null;
-  return h('div', {},
-    h('label', { class: 'sr-only', for: 'tenant' }, 'Azure account'),
-    h('select', {
-      id: 'tenant',
-      class: 'select',
-      title: (() => {
-        const account = state.tenants.find((t) => t.id === state.tenantId)?.account;
-        return account ? `Azure account, signed in as ${account} (from az login)` : 'Azure account (from az login)';
-      })(),
-      onChange: (e) => chooseTenant(e.target.value),
-    }, state.tenants.map((t) =>
-      h('option', { value: t.id, selected: t.id === state.tenantId },
-        `${t.name} · ${plural(t.subscriptions.length, 'subscription', 'subscriptions')}${t.account ? ` · ${t.account}` : ''}`))),
-  );
+  const current = currentTenant();
+  const tip = current?.account ? `Azure account, signed in as ${current.account} (from az login)` : 'Azure account (from az login)';
+  return menuButton({
+    id: 'tenant',
+    className: 'select picker-btn',
+    ariaLabel: `Azure account: ${current?.name ?? 'none'}`,
+    tip,
+    focusOnOpen: 'checked',
+    label: [h('span', { class: 'picker-text' }, current?.name ?? 'Choose an account'), icon('chevronDown', 12)],
+    items: [
+      { heading: 'Azure accounts' },
+      ...state.tenants.map((t) => ({
+        label: t.name,
+        sub: [plural(t.subscriptions.length, 'subscription', 'subscriptions'), t.account].filter(Boolean).join(' · '),
+        checked: t.id === state.tenantId,
+        onSelect: () => { if (t.id !== state.tenantId) chooseTenant(t.id); },
+      })),
+    ],
+  });
 }
 
 /** Shows one subscription in the tenant, or all of them. Only there when the tenant has more than one. */
 function subscriptionPicker() {
   if (!hasManySubscriptions()) return null;
   const current = chosenSubscription() ?? '';
-  const labelFor = (label, items) => {
+  const choice = (id, label, items) => {
     const attention = items.filter(needsAttention).length;
-    return label + (state.snapshot ? ` · ${items.length}${attention ? ` · ${needAttention(attention)}` : ''}` : '');
+    return {
+      id,
+      label,
+      count: state.snapshot ? items.length : null,
+      badge: state.snapshot && attention ? String(attention) : null,
+      badgeLevel: items.some((r) => r.level === 'error') ? 'error' : null,
+      hint: state.snapshot ? `${plural(items.length, 'resource', 'resources')}${attention ? `, ${needAttention(attention)}` : ''}` : null,
+    };
   };
   const choices = [
-    ['', labelFor('All subscriptions', resources())],
-    ...subscriptionGroups().map((g) => [g.id, labelFor(g.id === TENANT_WIDE ? 'Tenant-wide (app registrations)' : g.name, g.items)]),
+    choice('', 'All subscriptions', resources()),
+    ...subscriptionGroups().map((g) => choice(g.id, g.id === TENANT_WIDE ? 'Tenant-wide (app registrations)' : g.name, g.items)),
   ];
-  const shown = choices.find(([value]) => value === current)?.[1] ?? '';
-  return h('div', {},
-    h('label', { class: 'sr-only', for: 'subscription' }, 'Subscription'),
-    h('select', {
-      id: 'subscription',
-      class: 'select subscription-select',
-      // The closed menu can cut the name short; the tooltip has all of it.
-      title: `${shown}. Show one subscription in this tenant, or all of them.`,
-      onChange: (e) => chooseSubscription(e.target.value),
-    }, choices.map(([value, label]) => h('option', { value, selected: value === current }, label))));
+  const shown = choices.find((c) => c.id === current) ?? choices[0];
+  return menuButton({
+    id: 'subscription',
+    className: 'select picker-btn subscription-select',
+    ariaLabel: `Subscription: ${shown.label}`,
+    tip: `${shown.label}${shown.hint ? ` · ${shown.hint}` : ''}\nShow one subscription in this tenant, or all of them.`,
+    focusOnOpen: 'checked',
+    label: [h('span', { class: 'picker-text' }, shown.label),
+      shown.badge ? h('span', { class: `pill${shown.badgeLevel === 'error' ? ' error' : ''}` }, shown.badge) : null,
+      icon('chevronDown', 12)],
+    items: [
+      choices[0],
+      'separator',
+      ...choices.slice(1),
+    ].map((c) => (c === 'separator' ? c : { ...c, checked: c.id === current, onSelect: () => chooseSubscription(c.id) })),
+  });
 }
 
 function renderToolbar() {
@@ -910,14 +1236,14 @@ function renderToolbar() {
       ? h('div', { class: 'toolbar-end' },
           tenantPicker(),
           subscriptionPicker(),
-          h('div', { class: 'search' }, icon('search', 14), h('label', { class: 'sr-only', for: 'search' }, 'Search resources'), searchInput),
-          h('button', { type: 'button', class: 'tool-btn', disabled: state.checking || !state.tenantId, onClick: () => runCheck(), title: 'Check every resource now' },
+          searchBox('Search resources', state.kind === 'keyVault' ? 'Search vaults, secrets, keys…' : 'Search resources…'),
+          h('button', { type: 'button', class: 'tool-btn', disabled: state.checking || !state.tenantId, onClick: () => runCheck({ fresh: true }), title: 'Check every resource now' },
             state.checking ? h('span', { class: 'spinner small', 'aria-hidden': 'true' }) : icon('stethoscope', 16),
             state.checking ? 'Checking…' : 'Check All'),
           appearancePicker(),
           settingsButton())
       : h('div', { class: 'toolbar-end' },
-          h('div', { class: 'search' }, icon('search', 14), h('label', { class: 'sr-only', for: 'search' }, 'Search servers'), searchInput),
+          searchBox('Search servers', 'Search servers…'),
           h('button', { type: 'button', class: 'tool-btn', disabled: local.checking.size > 0 || !local.servers.length, onClick: () => checkAllServers(), title: 'Check every server now' },
             local.checking.size ? h('span', { class: 'spinner small', 'aria-hidden': 'true' }) : icon('stethoscope', 16),
             local.checking.size ? `Checking ${local.checking.size}…` : 'Check All'),
@@ -928,10 +1254,15 @@ function renderToolbar() {
 
 // ---------- Sidebar ----------
 
+/** A sidebar row. In a narrow window only its icon shows (with the count on it), so the label
+ *  becomes its tooltip. */
 function sideRow({ label, count, glyph, current, onClick }) {
   return h('li', {},
-    h('button', { type: 'button', class: 'side-row', 'aria-current': current ? 'true' : null, onClick },
-      h('span', { class: 'side-icon' }, glyph), label, count == null ? null : h('span', { class: 'count' }, String(count))));
+    h('button', {
+      type: 'button', class: 'side-row', 'aria-current': current ? 'true' : null, onClick,
+      'data-tip': count == null ? label : `${label} · ${count}`, 'data-tip-narrow': true, 'data-tip-side': 'right',
+    },
+    h('span', { class: 'side-icon' }, glyph), h('span', { class: 'side-label' }, label), count == null ? null : h('span', { class: 'count' }, String(count))));
 }
 
 function sidebar() {
@@ -946,6 +1277,7 @@ function sidebar() {
         state.view = 'resources';
         state.status = id;
         state.kind = null;
+        selectionInView();
         renderLayout();
       },
     }));
@@ -959,17 +1291,23 @@ function sidebar() {
         state.kind = state.view === 'resources' && state.kind === id ? null : id;
         state.view = 'resources';
         state.status = 'all';
+        selectionInView();
         renderLayout();
       },
     }));
   const sources = state.snapshot?.logSources ?? [];
-  const toolRows = sources.length
-    ? [sideRow({ label: 'Log Search', count: readableSources().length, glyph: icon('logs', 16), current: state.view === 'logs' || state.view === 'flow', onClick: () => openLogs() })]
-    : [];
+  const toolRows = [
+    sources.length ? sideRow({ label: 'Log Search', count: readableSources().length, glyph: icon('logs', 16), current: state.view === 'logs' || state.view === 'flow', onClick: () => openLogs() }) : null,
+    state.tenantId ? sideRow({ label: 'Watch List', count: state.watch.rules.length || null, glyph: icon('eye', 16), current: state.view === 'watch', onClick: () => openWatch() }) : null,
+  ].filter(Boolean);
 
   const signedIn = state.tenants.length > 0;
   const notes = state.snapshot?.notes ?? [];
-  const footer = h('div', { class: 'side-footer' },
+  const account = currentTenant()?.account;
+  const footer = h('div', {
+    class: 'side-footer', 'data-tip-narrow': true, 'data-tip-side': 'right',
+    'data-tip': [signedIn ? (account ? `Signed in as ${account}` : 'Signed in with Azure CLI') : 'Not signed in', checkedLabel(), notes.length ? `${plural(notes.length, 'part', 'parts')} couldn’t be read` : ''].filter(Boolean).join('\n'),
+  },
     h('span', { class: signedIn ? 'ok' : 'bad' }, icon(signedIn ? 'cloudCheck' : 'cloudOff', 15)),
     h('div', {},
       signedIn ? accountLine() : h('strong', {}, 'Not signed in'),
@@ -997,7 +1335,7 @@ function accountLine() {
 }
 
 function checkedLabel() {
-  if (state.checking) return 'Checking…';
+  if (state.checking) return state.pending.size && state.snapshot ? `Checking… ${state.pending.size} to go` : 'Checking…';
   if (!state.snapshot) return `Checks every ${CHECK_EVERY_MINUTES} min`;
   return `Checked ${ago(state.snapshot.checkedAt)} · every ${CHECK_EVERY_MINUTES} min`;
 }
@@ -1024,7 +1362,9 @@ function linkButton(resource, link, className, labelOverride) {
     ? `Open ${resource.address} in your browser`
     : link === 'credentials'
       ? 'Open Certificates & secrets in the Azure portal'
-      : `Open in the Azure portal: ${label}`;
+      : link === 'diagnose'
+        ? 'Open Diagnose and solve problems in the Azure portal'
+        : `Open in the Azure portal: ${label}`;
   return h('button', {
     type: 'button',
     class: className,
@@ -1041,12 +1381,14 @@ function linkButton(resource, link, className, labelOverride) {
 function actionButton(target, action, label, className) {
   const spec = ACTIONS[action];
   const busy = Boolean(state.running[target.id]);
+  // Restart and the rest work once this session's check has listed what can be restarted.
+  const waiting = state.fromCache;
   return h('button', {
     type: 'button',
     class: `${className}${action === 'stop' ? ' caution' : ''}`,
-    title: `${spec.label} ${label}`,
+    title: waiting ? `${spec.label} works once Lamplighter has checked again` : `${spec.label} ${label}`,
     'aria-label': `${spec.label} ${label}`,
-    disabled: busy,
+    disabled: busy || waiting,
     onClick: (e) => {
       e.stopPropagation();
       runAction(target, action, label);
@@ -1058,7 +1400,11 @@ function actionButton(target, action, label, className) {
 function cardButtons(r) {
   const actions = r.actions.filter((a) => a !== 'stop').slice(0, 1).map((a) => actionButton(r, a, nameOf(r), 'card-btn'));
   // "Logs" on a card searches in-app when the app's telemetry was found, else opens the portal's log stream.
-  const links = r.links
+  // Something wrong: Diagnose (and solve problems) comes before Portal, so it makes the card.
+  const order = needsAttention(r) && r.links.includes('diagnose')
+    ? r.links.filter((l) => l !== 'diagnose').flatMap((l) => (l === 'portal' ? ['diagnose', 'portal'] : [l]))
+    : r.links;
+  const links = order
     .filter((l) => !(actions.length && l === 'site'))
     .map((l) => (l === 'logStream' ? (r.logs ? logsButton(r, 'card-btn', 'Logs') : linkButton(r, l, 'card-btn', 'Logs')) : linkButton(r, l, 'card-btn')));
   return [...actions, ...links].slice(0, 3);
@@ -1127,17 +1473,19 @@ function card(r) {
   const selected = r.id === state.selectedId;
   const nickname = nicknameFor(r.id);
   const running = state.running[r.id];
+  const loading = isPending(r);
   let metrics;
   if (r.rings.length) metrics = r.rings.slice(0, 2).map(smallRing);
   else if (r.stats.length) metrics = r.stats.slice(0, 2).map(stat);
+  else if (r.kind === 'other') metrics = h('span', { class: 'muted' }, 'Resource Health only');
   else metrics = h('span', { class: 'muted' }, r.kind === 'certificate' ? 'Not used by any app' : r.note ? 'Expiry dates not read' : 'Resource Health only, for now');
-  return h('article', { class: `card${selected ? ' selected' : ''}`, onClick: () => select(r.id) },
+  return h('article', { class: `card${selected ? ' selected' : ''}${loading ? ' loading' : ''}`, 'data-key': `card:${r.id.toLowerCase()}`, 'aria-busy': loading ? 'true' : null, onClick: () => select(r.id) },
     h('div', { class: 'card-head' },
       h('span', { class: 'glyph' }, kindIcon(r.kind, 30, 1.7)),
       h('div', { class: 'card-title' },
         h('h3', {}, h('button', { type: 'button', class: 'name-btn', 'aria-pressed': String(selected), title: nickname ? `${nickname} (Azure name: ${r.name})` : r.name }, nameOf(r))),
         h('p', { class: 'card-sub', title: r.subtitle }, r.subtitle)),
-      dot(r.level)),
+      loading ? loader(`Checking ${nameOf(r)}…`) : dot(r.level)),
     h('p', { class: `status-line ${running ? 'running' : r.level}`, title: r.statusText }, running ? ACTIONS[running].running : r.statusText),
     itemMatchLine(r),
     h('div', { class: 'metrics' }, metrics),
@@ -1147,6 +1495,129 @@ function card(r) {
 
 function cardsClass() {
   return state.layout === 'list' ? 'cards list' : 'cards';
+}
+
+// Keyboard: the cards are one stop in the Tab order (the selected card, or the first), and the
+// arrow keys move between them, selecting as they go. Home and End go to the first and last.
+
+const CARDS_HINT = 'cards-hint';
+
+function cardsHint() {
+  return h('p', { id: CARDS_HINT, class: 'sr-only' }, 'Use the arrow keys to move between cards.');
+}
+
+/** Gives the selected card (or the first) the area's only Tab stops; returns the area. */
+function roving(area) {
+  const cards = [...area.querySelectorAll('.card')];
+  const stop = cards.find((c) => c.classList.contains('selected')) ?? cards[0];
+  for (const c of cards) {
+    const on = c === stop;
+    for (const b of c.querySelectorAll('button')) b.setAttribute('tabindex', on ? '0' : '-1');
+    const name = c.querySelector('.name-btn');
+    if (name && on) name.setAttribute('aria-describedby', CARDS_HINT);
+  }
+  return area;
+}
+
+/** The card above or below: the nearest row that way, then the card closest across. */
+function cardInColumn(cards, from, dir) {
+  const a = from.getBoundingClientRect();
+  const across = a.left + a.width / 2;
+  let rowTop = null;
+  for (const c of cards) {
+    const top = c.getBoundingClientRect().top;
+    if (dir > 0 ? top > a.top + 2 : top < a.top - 2) {
+      if (rowTop == null || (dir > 0 ? top < rowTop : top > rowTop)) rowTop = top;
+    }
+  }
+  if (rowTop == null) return null;
+  let best = null;
+  let bestGap = Infinity;
+  for (const c of cards) {
+    const b = c.getBoundingClientRect();
+    if (Math.abs(b.top - rowTop) > 4) continue;
+    const gap = Math.abs(b.left + b.width / 2 - across);
+    if (gap < bestGap) {
+      best = c;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+function cardKeys(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!e.target.classList?.contains('name-btn')) return;
+  const from = e.target.closest('.card');
+  const cards = [...e.currentTarget.querySelectorAll('.card')];
+  const i = cards.indexOf(from);
+  if (i < 0) return;
+  let to;
+  if (e.key === 'ArrowLeft') to = cards[i - 1];
+  else if (e.key === 'ArrowRight') to = cards[i + 1];
+  else if (e.key === 'ArrowUp') to = cardInColumn(cards, from, -1);
+  else if (e.key === 'ArrowDown') to = cardInColumn(cards, from, 1);
+  else if (e.key === 'Home') to = cards[0];
+  else if (e.key === 'End') to = cards.at(-1);
+  else return;
+  e.preventDefault();
+  if (!to || to === from) return;
+  to.click();
+  // The redraw keeps each card's element, so `to` is still the one on screen.
+  to.querySelector('.name-btn')?.focus({ preventScroll: true });
+  to.scrollIntoView({ block: 'nearest', behavior: motionOk() ? 'smooth' : 'auto' });
+}
+
+// Motion: cards that move slide from where they were, new ones fade in, and a card's dot pops in
+// when its check comes back. Nothing moves with Reduce Motion on, or with very many cards.
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const motionOk = () => !reducedMotion.matches;
+const MOTION_MAX_CARDS = 300;
+/** Set for one redraw when the cards change shape (Grid ↔ Card list): they just appear in place. */
+let stillCards = false;
+
+function cardBoxes() {
+  if (!layoutEl || !motionOk()) return null;
+  const cards = layoutEl.querySelectorAll('.grid-area .card[data-key]');
+  if (cards.length > MOTION_MAX_CARDS) return null;
+  const boxes = new Map();
+  for (const c of cards) boxes.set(c.dataset.key, { rect: c.getBoundingClientRect(), loading: c.classList.contains('loading') });
+  return boxes;
+}
+
+function animateCards(before) {
+  const area = layoutEl?.querySelector('.grid-area');
+  if (!before || !area) return;
+  const cards = area.querySelectorAll('.card[data-key]');
+  if (cards.length > MOTION_MAX_CARDS) return;
+  const view = area.getBoundingClientRect();
+  const seen = (r) => r.bottom > view.top && r.top < view.bottom;
+  let entering = 0;
+  for (const c of cards) {
+    for (const a of c.getAnimations()) if (a.id === 'card-move') a.cancel();
+    const was = before.get(c.dataset.key);
+    const now = c.getBoundingClientRect();
+    if (!was) {
+      if (seen(now) && entering < 40) {
+        c.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+          { id: 'card-move', duration: 220, delay: entering * 14, easing: 'ease-out', fill: 'backwards' });
+        entering += 1;
+      }
+      continue;
+    }
+    const dx = was.rect.left - now.left;
+    const dy = was.rect.top - now.top;
+    if ((Math.abs(dx) > 1 || Math.abs(dy) > 1) && (seen(now) || seen(was.rect))) {
+      c.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { id: 'card-move', duration: 300, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    }
+    if (was.loading && !c.classList.contains('loading') && seen(now)) {
+      c.querySelector('.card-head > .dot')?.animate(
+        [{ scale: 0.2, opacity: 0 }, { scale: 1.35, opacity: 1, offset: 0.6 }, { scale: 1 }],
+        { duration: 380, easing: 'ease-out' });
+    }
+  }
 }
 
 /** Grid or Card list, as a small segmented control. */
@@ -1160,6 +1631,7 @@ function layoutSwitch() {
         if (state.layout === id) return;
         state.layout = id;
         remember(LAYOUT_KEY, id);
+        stillCards = true;
         renderLayout();
       },
     }, icon(glyph, 15), label)));
@@ -1171,7 +1643,7 @@ function subscriptionSections(list) {
   return h('div', { class: 'sub-sections' }, groups.map((g, i) => {
     const attention = g.items.filter(needsAttention).length;
     const down = g.items.some((r) => r.level === 'error');
-    return h('section', { class: 'sub-section', 'aria-labelledby': `sub-heading-${i}` },
+    return h('section', { class: 'sub-section', 'data-key': `sub:${g.id}`, 'aria-labelledby': `sub-heading-${i}` },
       h('div', { class: 'sub-head' },
         h('h2', { id: `sub-heading-${i}` }, g.name),
         h('span', { class: 'sub-meta' },
@@ -1217,30 +1689,37 @@ function gridArea() {
   let content;
   if (!state.snapshot && state.error) {
     content = empty('cloudOff', 'Couldn’t check Azure', `${state.error.message}${state.error.ref ? ` Reference: ${state.error.ref}.` : ''}`,
-      h('button', { type: 'button', class: 'primary-btn', onClick: () => runCheck() }, 'Try Again'));
+      h('button', { type: 'button', class: 'primary-btn', onClick: () => runCheck({ fresh: true }) }, 'Try Again'));
   } else if (!state.snapshot) {
     content = empty(lighthouse(), state.checking ? 'Checking Azure…' : 'Loading…', state.checking ? 'Listing resources and reading their health. This takes a few seconds.' : null);
   } else if (list.length === 0) {
     content = state.search
       ? empty('search', 'No matches', `Nothing matches “${state.search}”.`)
-      : empty('check', resources().length ? 'Nothing here' : 'No resources found', resources().length ? 'No resources match this filter.' : 'This account can’t see any of the resource types Lamplighter checks.');
+      : resources().length
+        ? empty('check', 'Nothing here', 'No resources match this filter.')
+        : state.watch.only
+          ? empty('eye', 'Nothing on your watch list was found', 'Lamplighter checks only what’s on your watch list in this account. Add resource groups, types or resources to it.',
+              h('button', { type: 'button', class: 'primary-btn', onClick: () => openWatch() }, 'Open Watch List'))
+          : empty('check', 'No resources found', 'This account can’t see any of the resource types Lamplighter checks. Add other types from the watch list.',
+              h('button', { type: 'button', class: 'secondary-btn', onClick: () => openWatch() }, 'Open Watch List'));
   } else if (!chosen && hasManySubscriptions()) {
     content = subscriptionSections(list);
   } else {
     content = h('div', { class: cardsClass() }, list.map(card));
   }
 
-  return h('main', { class: 'grid-area' },
+  return roving(h('main', { class: 'grid-area', 'data-key': 'view:resources', onKeydown: cardKeys },
     h('div', { class: 'grid-head' },
       h('div', {},
         h('h1', {}, title),
-        state.snapshot ? h('p', {}, `${plural(list.length, 'resource', 'resources')} in ${where} · problems first`) : null),
+        state.snapshot ? h('p', {}, `${plural(list.length, 'resource', 'resources')} in ${where} · ${state.watch.only ? 'your watch list only · ' : ''}problems first`) : null),
       h('div', { class: 'grid-tools' },
         chosen ? h('button', { type: 'button', class: 'link-btn', onClick: () => chooseSubscription(null) }, 'Show all subscriptions') : null,
         state.snapshot ? layoutSwitch() : null)),
-    state.snapshot && state.error ? notice(state.error, 'The last check failed.') : null,
+    cardsHint(),
+    state.snapshot && state.error ? notice(state.error, state.fromCache ? 'These are the cards from last time: the check failed.' : 'The last check failed.') : null,
     content,
-  );
+  ));
 }
 
 // ---------- Detail panel ----------
@@ -1292,7 +1771,7 @@ function nameEditor(r) {
     class: 'rename',
     onSubmit: (e) => {
       e.preventDefault();
-      saveName(r, input.value);
+      saveName(r, e.currentTarget.querySelector('#rename-input').value);
     },
   },
     h('label', { class: 'sr-only', for: 'rename-input' }, `Your name for ${r.name}`),
@@ -1312,7 +1791,15 @@ function requestsSurface(r) {
     class: 'bars',
     role: 'img',
     'aria-label': `${fmt(total)} requests in the last 24 hours; server errors in ${plural(errorHours, 'hour', 'hours')}`,
-  }, r.hourly.map((p) => h('div', { class: `bar${p.errors > 0 ? ' err' : ''}`, style: { height: `${Math.max(3, (p.requests / max) * 100)}%` } })));
+  }, r.hourly.map((p, i) => {
+    const ago = r.hourly.length - i;
+    const when = ago === 1 ? 'The last hour' : `${ago}–${ago - 1} hours ago`;
+    const what = `${Math.round(p.requests).toLocaleString()} ${Math.round(p.requests) === 1 ? 'request' : 'requests'}`;
+    const errors = p.errors > 0 ? `\n${Math.round(p.errors).toLocaleString()} server ${Math.round(p.errors) === 1 ? 'error' : 'errors'} (5xx)` : '';
+    // A column the height of the chart, so a short bar is as easy to point at as a tall one.
+    return h('div', { class: 'bar-col', 'data-tip': `${when}\n${what}${errors}` },
+      h('div', { class: `bar${p.errors > 0 ? ' err' : ''}`, style: { height: `${Math.max(3, (p.requests / max) * 100)}%` } }));
+  }));
   return surface('Requests · last 24 hours', `${fmt(total)} requests`, bars,
     h('div', { class: 'bars-axis' },
       h('span', {}, '24 h ago'),
@@ -1342,7 +1829,7 @@ function targetsSurface(r) {
 function detailPanel() {
   const r = resources().find((x) => x.id === state.selectedId);
   if (!r) {
-    return h('section', { class: 'detail' }, empty('grid', 'No resource selected', 'Click a card to see its health.'));
+    return h('section', { class: 'detail', 'data-key': 'detail:none' }, empty('grid', 'No resource selected', 'Click a card to see its health.'));
   }
   const nickname = nicknameFor(r.id);
   const label = nameOf(r);
@@ -1380,7 +1867,9 @@ function detailPanel() {
     r.logs ? logsButton(r, 'strip-btn', 'Search Logs') : null,
     r.links.map((l) => linkButton(r, l, 'strip-btn')));
 
-  const issues = surface('Issues', r.issues.length ? `${r.issues.length} found · checked ${ago(state.snapshot?.checkedAt)}` : `checked ${ago(state.snapshot?.checkedAt)}`,
+  const loading = isPending(r);
+  const checkedText = loading ? 'checking now…' : state.snapshot?.checkedAt ? `checked ${ago(state.snapshot.checkedAt)}` : '';
+  const issues = surface('Issues', r.issues.length ? `${r.issues.length} found · ${checkedText}` : checkedText,
     r.issues.length
       ? h('ul', { class: 'issues' }, r.issues.map((i) =>
           h('li', { class: 'issue' }, dot(i.level), h('div', {}, h('p', { class: 'issue-title' }, i.title), h('p', { class: 'issue-detail' }, i.detail)))))
@@ -1413,8 +1902,13 @@ function detailPanel() {
     ? surface('Passed', plural(r.passed.length, 'check', 'checks'), h('ul', { class: 'passed' }, r.passed.map((p) => h('li', {}, icon('check', 14, 2.6), p))))
     : null;
 
-  return h('section', { class: 'detail', 'aria-labelledby': 'detail-name' },
+  const updating = loading
+    ? h('p', { class: 'detail-updating', role: 'status' }, loader(), state.fromCache ? 'From last time. Reading the latest from Azure…' : 'Reading the latest from Azure…')
+    : null;
+
+  return h('section', { class: 'detail', 'data-key': `detail:${r.id.toLowerCase()}`, 'aria-labelledby': 'detail-name', 'aria-busy': loading ? 'true' : null },
     head,
+    updating,
     facts,
     strip,
     r.note ? notice({ message: r.note, ref: null }) : null,
@@ -1424,6 +1918,7 @@ function detailPanel() {
     r.address ? identitySurface(r) : null,
     expiries,
     donuts,
+    limitsSurface(r),
     r.hourly.length && r.hourly.some((p) => p.requests > 0) ? requestsSurface(r) : null,
     passed,
   );
@@ -1589,6 +2084,10 @@ function directoryGroups(r, d) {
 
 /** Sign-in, managed identities, Azure roles and API permissions, for an App Service or Function App. */
 function identitySurface(r) {
+  // Read once this session's check has listed the account's apps.
+  if (state.fromCache) {
+    return surface('Identity and permissions', null, h('p', { class: 'all-clear' }, loader(), 'Read once Lamplighter has checked this account again…'));
+  }
   queueMicrotask(() => loadIdentity(r));
   const entry = state.identity[r.id];
   const refresh = h('button', { type: 'button', class: 'link-btn', disabled: entry?.status === 'loading', onClick: () => { loadIdentity(r, true, true); renderLayout(); } }, 'Refresh');
@@ -1805,9 +2304,9 @@ function logsView() {
       h('p', {}, 'Application Insights, with your own access. Log text stays in this window and isn’t saved.')),
     modeSwitch);
 
-  if (!state.snapshot) return h('main', { class: 'logs-area' }, head, empty(null, 'Checking Azure…'));
+  if (!state.snapshot) return h('main', { class: 'logs-area', 'data-key': 'view:logs' }, head, empty(null, 'Checking Azure…'));
   if (!sources.length) {
-    return h('main', { class: 'logs-area' }, head, empty('logs', 'No Application Insights resources', 'This account can’t see any Application Insights resources in these subscriptions.'));
+    return h('main', { class: 'logs-area', 'data-key': 'view:logs' }, head, empty('logs', 'No Application Insights resources', 'This account can’t see any Application Insights resources in these subscriptions.'));
   }
 
   const sourceSelect = h('select', {
@@ -1930,8 +2429,8 @@ function logsView() {
         logs.searchedAt ? ` · searched ${ago(logs.searchedAt)}` : '')
     : null;
 
-  if (logs.mode === 'kql') return h('main', { class: 'logs-area' }, head, findById('flow-id'), ...kqlView(sourceSelect));
-  return h('main', { class: 'logs-area' }, head, findById('flow-id'), controls, summary, body);
+  if (logs.mode === 'kql') return h('main', { class: 'logs-area', 'data-key': 'view:logs' }, head, findById('flow-id'), ...kqlView(sourceSelect));
+  return h('main', { class: 'logs-area', 'data-key': 'view:logs' }, head, findById('flow-id'), controls, summary, body);
 }
 
 // ---------- Log Search: KQL ----------
@@ -2120,7 +2619,7 @@ function findById(inputId) {
     class: 'find-id',
     onSubmit: (e) => {
       e.preventDefault();
-      const id = value.trim();
+      const id = (e.currentTarget.querySelector('input')?.value ?? value).trim();
       if (!/^[A-Za-z0-9._|:-]{1,128}$/.test(id)) {
         toast('That doesn’t look like a correlation ID: use letters, digits and - _ . | : only.');
         return;
@@ -2184,14 +2683,16 @@ function fullTime(iso) {
 /** A collapsible section that remembers being closed. */
 function flowSection(key, title, aside, ...body) {
   const flow = state.flow;
-  const details = h('details', { class: 'flow-section', open: !flow.closed.has(key) },
+  return h('details', {
+    class: 'flow-section',
+    open: !flow.closed.has(key),
+    onToggle: (e) => {
+      if (e.currentTarget.open) state.flow.closed.delete(key);
+      else state.flow.closed.add(key);
+    },
+  },
     h('summary', {}, h('h2', {}, title), aside ? h('span', { class: 'flow-aside' }, aside) : null),
     h('div', { class: 'flow-body' }, body));
-  details.addEventListener('toggle', () => {
-    if (details.open) flow.closed.delete(key);
-    else flow.closed.add(key);
-  });
-  return details;
 }
 
 function keyValues(pairs) {
@@ -2317,12 +2818,12 @@ function flowView() {
   const top = h('div', { class: 'flow-top' }, back, findById('flow-id-again'), h('div', { class: 'field' }, h('label', { for: 'flow-range' }, 'Time'), range));
 
   const rangeLabel = (FLOW_RANGES.find(([v]) => v === flow.range)?.[1] ?? '').toLowerCase();
-  if (flow.error) return h('main', { class: 'flow-area' }, top, notice(flow.error));
-  if (!flow.result) return h('main', { class: 'flow-area' }, top, empty(null, 'Looking for that ID…', `Searching Application Insights over the ${rangeLabel}.`));
+  if (flow.error) return h('main', { class: 'flow-area', 'data-key': 'view:flow' }, top, notice(flow.error));
+  if (!flow.result) return h('main', { class: 'flow-area', 'data-key': 'view:flow' }, top, empty(null, 'Looking for that ID…', `Searching Application Insights over the ${rangeLabel}.`));
   const { flows, searched, failed } = flow.result;
   const coverage = `Searched ${plural(searched, 'resource', 'resources')}${failed ? `; ${failed} couldn’t be read` : ''}.`;
   if (!flows.length) {
-    return h('main', { class: 'flow-area' }, top,
+    return h('main', { class: 'flow-area', 'data-key': 'view:flow' }, top,
       empty('search', 'No requests found for that ID', `Nothing in the ${rangeLabel} carries it as an operation, request or correlation ID. ${coverage} Try a longer time range.`));
   }
 
@@ -2402,7 +2903,7 @@ function flowView() {
     root?.props.length ? h('h3', { class: 'kv-heading' }, 'Request properties') : null,
     root?.props.length ? keyValues(root.props.map((p) => [p.key, p.value])) : null);
 
-  return h('main', { class: 'flow-area' },
+  return h('main', { class: 'flow-area', 'data-key': 'view:flow' },
     top,
     picker,
     header,
@@ -2586,11 +3087,7 @@ function scheduleLocalRender() {
 /** After a server check or action: the tab pill and Check All button, then the Local view if it's showing.
  *  The toolbar is left alone while someone is typing in its search box. */
 function refreshLocal() {
-  if (toolbarEl && document.activeElement !== searchInput) {
-    const next = renderToolbar();
-    toolbarEl.replaceWith(next);
-    toolbarEl = next;
-  }
+  if (toolbarEl) toolbarEl = morph(toolbarEl, renderToolbar());
   if (state.source === 'local') scheduleLocalRender();
 }
 
@@ -2742,6 +3239,12 @@ function sortedServers() {
   });
 }
 
+/** The Local tab's selectionInView. */
+function serverInView() {
+  const list = visibleServers();
+  if (list.length && !list.some((s) => s.alias === local.selected)) local.selected = list[0].alias;
+}
+
 function visibleServers() {
   const q = state.search.trim().toLowerCase();
   return sortedServers().filter((s) => {
@@ -2836,6 +3339,7 @@ function serverCard(s) {
   }
   const rings = serverRings(h_).slice(0, 2);
   return h('article', {
+    'data-key': `server:${s.alias}`,
     class: `card${selected ? ' selected' : ''}`,
     onClick: () => {
       if (local.selected === s.alias) return;
@@ -2871,6 +3375,7 @@ function localSidebar() {
       onClick: () => {
         local.status = id;
         local.group = null;
+        serverInView();
         renderLayout();
       },
     }));
@@ -2885,6 +3390,7 @@ function localSidebar() {
           onClick: () => {
             local.group = local.group === g ? null : g;
             local.status = 'all';
+            serverInView();
             renderLayout();
           },
         }))
@@ -2894,7 +3400,10 @@ function localSidebar() {
     h('nav', { 'aria-label': 'Server status' }, h('ul', { class: 'side-list' }, rows)),
     groupRows.length ? h('nav', { 'aria-labelledby': 'groups-heading' }, h('h2', { id: 'groups-heading', class: 'side-heading' }, 'Groups'), h('ul', { class: 'side-list' }, groupRows)) : null,
     h('div', { class: 'side-spacer' }),
-    h('div', { class: 'side-bottom' }, sideUpdate(), h('div', { class: 'side-footer' },
+    h('div', { class: 'side-bottom' }, sideUpdate(), h('div', {
+      class: 'side-footer', 'data-tip-narrow': true, 'data-tip-side': 'right',
+      'data-tip': `Servers from ${localFacts().hostsFile}\n${local.checking.size ? `Checking ${local.checking.size}…` : checked ? `Checked ${ago(checked)}` : `Checks every ${CHECK_EVERY_MINUTES} min`}`,
+    },
       h('span', { class: local.error ? 'bad' : 'ok' }, icon('server', 15)),
       h('div', {},
         h('strong', { title: 'Your SSH servers. Edit this file to add or change them.' }, `Servers from ${localFacts().hostsFile}`),
@@ -2917,13 +3426,14 @@ function localGrid() {
   } else {
     content = h('div', { class: cardsClass() }, list.map(serverCard));
   }
-  return h('main', { class: 'grid-area' },
+  return roving(h('main', { class: 'grid-area', 'data-key': 'view:local', onKeydown: cardKeys },
     h('div', { class: 'grid-head' },
       h('div', {},
         h('h1', {}, title),
         local.servers.length ? h('p', {}, `${plural(list.length, 'server', 'servers')} · problems first`) : null),
       local.servers.length ? h('div', { class: 'grid-tools' }, commandsMenu(list), layoutSwitch()) : null),
-    content);
+    cardsHint(),
+    content));
 }
 
 /** Commands for every server shown (all of them, or a group or filter), as in Lamplighter for Mac's toolbar. */
@@ -3154,7 +3664,7 @@ function activitySurface(alias) {
 
 function localDetail() {
   const s = local.servers.find((x) => x.alias === local.selected);
-  if (!s) return h('section', { class: 'detail' }, empty('server', 'No server selected', `Click a server to see its health. Double-click to open it in ${inTerminal()}.`));
+  if (!s) return h('section', { class: 'detail', 'data-key': 'detail:none' }, empty('server', 'No server selected', `Click a server to see its health. Double-click to open it in ${inTerminal()}.`));
   const hl = local.health[s.alias];
   const run = local.runs[s.alias];
   const level = serverLevel(s.alias);
@@ -3256,7 +3766,7 @@ function localDetail() {
   }
   body.push(activitySurface(s.alias));
 
-  return h('section', { class: 'detail', 'aria-labelledby': 'detail-name' }, head, facts, main, runCard(s.alias, run), ...body.filter(Boolean));
+  return h('section', { class: 'detail', 'data-key': `detail:server:${s.alias}`, 'aria-labelledby': 'detail-name' }, head, facts, main, runCard(s.alias, run), ...body.filter(Boolean));
 }
 
 function localView() {
@@ -3386,7 +3896,477 @@ function resizable(panel) {
   return [handle, panel];
 }
 
+// ---------- Limits ----------
+// When usage, server errors and expiry dates count as needing attention (orange) or urgent (red).
+// Rust keeps them (limits.rs) and scores the cards; a change re-scores the last check straight
+// away, without asking Azure again.
+
+const LIMIT_FIELDS = {
+  cpu: { label: 'CPU', unit: '%', max: 100 },
+  memory: { label: 'Memory', unit: '%', max: 100 },
+  storage: { label: 'Storage', unit: '%', max: 100 },
+  errors: { label: 'Server errors', unit: 'in 24 h', max: 1000000, optionalUrgent: true },
+  expiry: { label: 'Expiry', unit: 'days before', max: 90 },
+};
+const LIMIT_KEYS = ['cpu', 'memory', 'storage', 'errors', 'expiry'];
+/** The limits each kind of card can have its own of. */
+const OWN_LIMITS = { appServicePlan: ['cpu', 'memory'], sqlManagedInstance: ['cpu', 'storage'], appService: ['errors'], functionApp: ['errors'] };
+
+function limitValue(key, n) {
+  if (n == null) return 'never';
+  if (LIMIT_FIELDS[key].unit === '%') return `${n}%`;
+  return key === 'errors' ? n.toLocaleString('en-CA') : plural(n, 'day', 'days');
+}
+
+/** "Attention at 80% · urgent at 90%" */
+function limitText(key, band) {
+  if (key === 'expiry') return `Attention ${limitValue(key, band.warning)} before · urgent ${limitValue(key, band.urgent)} before`;
+  return `Attention at ${limitValue(key, band.warning)} · urgent ${band.urgent == null ? 'never' : `at ${limitValue(key, band.urgent)}`}`;
+}
+
+/** Number boxes for some limits: a row each, with Needs Attention and Urgent columns. Read back with readLimitInputs. */
+function limitInputs(prefix, keys, values, onChange = null) {
+  const box = (key, which) => {
+    const f = LIMIT_FIELDS[key];
+    const id = `${prefix}-${key}-${which}`;
+    return h('div', { class: 'limit-box' },
+      h('label', { class: 'sr-only', for: id }, `${f.label}, ${which === 'warning' ? 'needs attention' : 'urgent'} at (${f.unit})`),
+      h('input', {
+        id,
+        type: 'number',
+        min: '1',
+        max: String(f.max),
+        step: '1',
+        inputmode: 'numeric',
+        value: values[key][which] == null ? '' : String(values[key][which]),
+        placeholder: f.optionalUrgent && which === 'urgent' ? 'never' : '',
+        title: f.optionalUrgent && which === 'urgent' ? 'Leave it blank for never' : null,
+        onChange,
+      }),
+      h('span', { class: 'limit-unit', 'aria-hidden': 'true' }, f.unit));
+  };
+  return h('div', { class: 'limit-grid' },
+    h('span', { class: 'limit-col', 'aria-hidden': 'true' }),
+    h('span', { class: 'limit-col', 'aria-hidden': 'true' }, 'Needs attention'),
+    h('span', { class: 'limit-col', 'aria-hidden': 'true' }, 'Urgent'),
+    keys.flatMap((key) => [h('span', { class: 'limit-name', 'aria-hidden': 'true' }, LIMIT_FIELDS[key].label), box(key, 'warning'), box(key, 'urgent')]));
+}
+
+/** What the boxes say; a box left blank keeps `fallback`'s value (except Urgent server errors, where blank means never). */
+function readLimitInputs(container, prefix, keys, fallback) {
+  const out = {};
+  for (const key of keys) {
+    const read = (which) => {
+      const text = container.querySelector(`#${prefix}-${key}-${which}`)?.value.trim() ?? '';
+      const n = Number(text);
+      return text === '' || !Number.isFinite(n) ? null : n;
+    };
+    const warning = read('warning') ?? fallback[key].warning;
+    const urgent = read('urgent');
+    out[key] = { warning, urgent: urgent ?? (LIMIT_FIELDS[key].optionalUrgent ? null : fallback[key].urgent) };
+  }
+  return out;
+}
+
+/** Settings → Limits: your defaults for every card. */
+function limitSettings() {
+  const l = state.limits;
+  if (!l?.defaults) return null;
+  const note = h('p', { class: 'settings-note', 'aria-live': 'polite' });
+  const ownCount = () => {
+    const n = Object.keys(state.limits.resources ?? {}).length;
+    return n ? `${n === 1 ? '1 resource has its' : `${n} resources have their`} own limits, set in their details.` : 'A plan, app or SQL managed instance can also have its own, in its details.';
+  };
+  const own = h('p', { class: 'settings-hint' }, ownCount());
+  // Shows what was saved (whole numbers, in order) without redrawing the box you've moved to.
+  const show = () => {
+    for (const key of LIMIT_KEYS) {
+      for (const which of ['warning', 'urgent']) {
+        const input = group.querySelector(`#limit-${key}-${which}`);
+        const v = state.limits.defaults[key][which];
+        if (input && input !== document.activeElement) input.value = v == null ? '' : String(v);
+      }
+    }
+    own.textContent = ownCount();
+  };
+  const save = async (defaults) => {
+    const before = state.limits.defaults;
+    try {
+      state.limits = await api.setLimits(defaults);
+      show();
+      if (defaults) note.textContent = 'Saved. The cards use your limits now.';
+      else {
+        // Undo here rather than in a toast: the toast can't be clicked past the dialog.
+        const changed = JSON.stringify(before) !== JSON.stringify(state.limits.defaults);
+        note.replaceChildren('Back to Lamplighter’s defaults.', changed ? ' ' : '',
+          changed ? h('button', { type: 'button', class: 'link-btn', onClick: () => save(before) }, 'Undo') : '');
+      }
+      limitsChanged();
+    } catch (e) {
+      note.textContent = errorText(asError(e));
+    }
+  };
+  const group = h('section', { class: 'settings-group', 'aria-labelledby': 'limits-title' },
+    h('h3', { id: 'limits-title', class: 'settings-heading' }, 'Limits'),
+    h('p', { class: 'settings-hint' }, 'When a card needs attention (orange) or is urgent (red). Expiry counts the days before a secret, key or certificate runs out.'),
+    limitInputs('limit', LIMIT_KEYS, l.defaults, () => save(readLimitInputs(group, 'limit', LIMIT_KEYS, state.limits.defaults))),
+    own,
+    h('div', { class: 'settings-test' },
+      h('button', { id: 'limits-reset', type: 'button', class: 'secondary-btn small', onClick: () => save(null) }, 'Use Lamplighter’s Defaults'),
+      note));
+  return group;
+}
+
+/** A limit changed: score the cards again straight away (after the check, if one is running). */
+function limitsChanged() {
+  if (state.checking) rescoreAfterCheck = true;
+  else rescore();
+  if (state.source === 'azure') renderLayout();
+}
+
+async function rescore() {
+  const tenantId = state.tenantId;
+  if (!tenantId) return;
+  try {
+    const snapshot = await api.rescore(tenantId);
+    if (tenantId !== state.tenantId) return;
+    if (state.checking) {
+      rescoreAfterCheck = true;
+      return;
+    }
+    // Nothing read in this session yet (the cards are last time's): check instead.
+    if (!snapshot) {
+      runCheck();
+      return;
+    }
+    showSnapshot(snapshot);
+    // What your new limits flag isn't news: it's remembered, not alerted.
+    alertAzure(snapshot, tenantId, { quiet: true });
+    render();
+  } catch (e) {
+    toast(errorText(asError(e)));
+  }
+}
+
+/** In a plan's, app's or SQL managed instance's details: its limits, and a way to give it its own. */
+function limitsSurface(r) {
+  const keys = OWN_LIMITS[r.kind];
+  const l = state.limits;
+  if (!keys || !l?.defaults) return null;
+  const own = l.resources?.[r.id.toLowerCase()] ?? {};
+  const hasOwn = keys.some((k) => own[k]);
+  return surface('Limits', hasOwn ? 'its own' : 'your defaults',
+    h('ul', { class: 'limits' }, keys.map((k) =>
+      h('li', { class: 'limit-row' },
+        h('span', { class: 'limit-name' }, LIMIT_FIELDS[k].label),
+        h('span', { class: 'limit-text' }, limitText(k, own[k] ?? l.defaults[k])),
+        own[k] ? h('span', { class: 'tag-pill quiet' }, 'Its own') : null))),
+    h('div', { class: 'surface-actions' },
+      h('button', { type: 'button', class: 'secondary-btn small', onClick: () => openLimitsDialog(r) }, icon('sliders', 13), 'Change Limits…'),
+      hasOwn ? h('button', { type: 'button', class: 'link-btn', onClick: () => saveOwnLimits(r, null) }, 'Use your defaults') : null));
+}
+
+function openLimitsDialog(r) {
+  const keys = OWN_LIMITS[r.kind];
+  const d = state.limits.defaults;
+  const own = state.limits.resources?.[r.id.toLowerCase()] ?? {};
+  const start = Object.fromEntries(keys.map((k) => [k, own[k] ?? d[k]]));
+  const dialog = h('dialog', { class: 'confirm limits-dialog', 'aria-labelledby': 'limits-dialog-title', 'aria-describedby': 'limits-dialog-hint' });
+  const finish = () => {
+    dialog.close();
+    dialog.remove();
+  };
+  const cancel = h('button', { type: 'button', class: 'secondary-btn', onClick: finish }, 'Cancel');
+  const save = h('button', { type: 'submit', class: 'primary-btn' }, 'Save');
+  const buttons = document.documentElement.dataset.platform === 'windows' ? [save, cancel] : [cancel, save];
+  const form = h('form', {
+    onSubmit: (e) => {
+      e.preventDefault();
+      const read = readLimitInputs(form, 'own', keys, start);
+      // A limit set back to your default follows the default from then on.
+      const overrides = {};
+      for (const k of keys) {
+        if (read[k].warning !== d[k].warning || read[k].urgent !== d[k].urgent) overrides[k] = read[k];
+      }
+      finish();
+      saveOwnLimits(r, Object.keys(overrides).length ? overrides : null);
+    },
+  },
+    h('h2', { id: 'limits-dialog-title' }, `Limits for ${nameOf(r)}`),
+    h('p', { id: 'limits-dialog-hint', class: 'settings-hint' },
+      `Only for this ${r.typeLabel}. Your defaults: ${keys.map((k) => `${LIMIT_FIELDS[k].label} ${limitValue(k, d[k].warning)} and ${limitValue(k, d[k].urgent)}`).join(', ')}.`),
+    limitInputs('own', keys, start),
+    h('div', { class: 'confirm-actions' }, buttons));
+  dialog.append(form);
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    finish();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector('input')?.select();
+}
+
+async function saveOwnLimits(r, overrides) {
+  const before = state.limits?.resources?.[r.id.toLowerCase()] ?? null;
+  try {
+    state.limits = await api.setResourceLimits(r.id, overrides);
+    toast(overrides ? `${nameOf(r)} has its own limits now` : `${nameOf(r)} uses your default limits again`,
+      !overrides && before ? { label: 'Undo', onClick: () => saveOwnLimits(r, before) } : null);
+    limitsChanged();
+  } catch (e) {
+    toast(errorText(asError(e)));
+  }
+}
+
+// ---------- Watch list ----------
+// What Lamplighter checks in an account: everything it has checks for plus what's on the list, or
+// only what's on the list. Rust keeps it (watch.rs) and applies it in each check; other types get
+// a card with Azure Resource Health.
+
+function freshWatchFind() {
+  return { text: '', loading: false, result: null, error: null };
+}
+
+/** Rust's rule for search text: 2 to 80 letters, digits, spaces or - _ . ( ) /. */
+const WATCH_SEARCH_OK = /^[A-Za-z0-9 \-_.()/]{2,80}$/;
+let watchSeq = 0;
+let watchTimer = null;
+let watchCheckTimer = null;
+
+async function loadWatch(tenantId) {
+  try {
+    const list = await api.watchList(tenantId);
+    if (tenantId !== state.tenantId) return;
+    state.watch = list;
+    if (state.source === 'azure') renderLayout();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function openWatch() {
+  state.view = 'watch';
+  state.renaming = null;
+  renderLayout();
+  document.getElementById('watch-text')?.focus();
+}
+
+function onWatchText(text) {
+  const find = state.watchFind;
+  find.text = text;
+  clearTimeout(watchTimer);
+  const q = text.trim();
+  if (!WATCH_SEARCH_OK.test(q)) {
+    watchSeq++;
+    Object.assign(find, { loading: false, result: null, error: null });
+    renderLayout();
+    return;
+  }
+  watchTimer = setTimeout(() => findForWatch(q), 300);
+}
+
+async function findForWatch(q) {
+  const seq = ++watchSeq;
+  const tenantId = state.tenantId;
+  const find = state.watchFind;
+  find.loading = true;
+  find.error = null;
+  renderLayout();
+  try {
+    const result = await api.findResources(tenantId, q);
+    if (seq === watchSeq && tenantId === state.tenantId) find.result = result;
+  } catch (e) {
+    if (seq === watchSeq) find.error = asError(e);
+  } finally {
+    if (seq === watchSeq) {
+      find.loading = false;
+      renderLayout();
+    }
+  }
+}
+
+const sameText = (a, b) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+
+function sameRule(a, b) {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'group') return sameText(a.subscriptionId, b.subscriptionId) && sameText(a.resourceGroup, b.resourceGroup);
+  if (a.kind === 'type') return sameText(a.subscriptionId, b.subscriptionId) && sameText(a.resourceType, b.resourceType);
+  return sameText(a.id, b.id);
+}
+
+const onWatchList = (rule) => state.watch.rules.some((r) => sameRule(r, rule));
+
+/** Saves the list, then checks again shortly, so a few quick changes make one check. */
+async function saveWatch(next) {
+  const tenantId = state.tenantId;
+  try {
+    const saved = await api.setWatchList(tenantId, next);
+    if (tenantId !== state.tenantId) return;
+    state.watch = saved;
+    renderLayout();
+    quietNewOnes = true;
+    clearTimeout(watchCheckTimer);
+    watchCheckTimer = setTimeout(() => {
+      if (tenantId !== state.tenantId) return;
+      if (state.checking) checkAgain = true;
+      else runCheck();
+    }, 1200);
+  } catch (e) {
+    toast(errorText(asError(e)));
+  }
+}
+
+function addRule(rule) {
+  if (!onWatchList(rule)) saveWatch({ ...state.watch, rules: [...state.watch.rules, rule] });
+}
+
+function removeRule(rule) {
+  const at = state.watch.rules.findIndex((r) => sameRule(r, rule));
+  saveWatch({ ...state.watch, rules: state.watch.rules.filter((r) => !sameRule(r, rule)) });
+  toast(`Removed ${describeRule(rule)[0]} from your watch list`, {
+    label: 'Undo',
+    onClick: () => {
+      if (state.watch.rules.some((r) => sameRule(r, rule))) return;
+      const rules = [...state.watch.rules];
+      rules.splice(Math.min(Math.max(at, 0), rules.length), 0, rule);
+      saveWatch({ ...state.watch, rules });
+    },
+  });
+}
+
+const capitalised = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
+
+/** "Storage account" for a type Rust knows the name of, else the type's last part. */
+function typeName(type) {
+  return capitalised(state.typeNames[(type ?? '').toLowerCase()] ?? (type ?? '').split('/').pop());
+}
+
+/** [name, description, glyph] for a rule on the list. */
+function describeRule(rule) {
+  if (rule.kind === 'group') return [rule.resourceGroup, `Resource group · ${subscriptionName(rule.subscriptionId.toLowerCase())}`, 'folder'];
+  if (rule.kind === 'type') return [typeName(rule.resourceType), `Every one in ${rule.subscriptionId ? subscriptionName(rule.subscriptionId.toLowerCase()) : 'all subscriptions'}`, 'grid'];
+  const group = rule.id.split('/')[4] ?? '';
+  return [nicknameFor(rule.id) ?? (rule.name || rule.id.split('/').pop()), `${typeName(rule.resourceType)} · ${group}`, 'box'];
+}
+
+function watchRow(name, meta, glyph, button, tag = null) {
+  return h('li', { class: 'watch-row' },
+    h('span', { class: 'watch-icon' }, icon(glyph, 16)),
+    h('div', { class: 'watch-text' },
+      h('p', { class: 'watch-name', title: name }, name),
+      h('p', { class: 'watch-meta', title: meta }, meta, tag ? h('span', { class: `tag-pill ${tag === 'Resource Health only' ? 'quiet' : 'ok'}` }, tag) : null)),
+    button);
+}
+
+/** Types Lamplighter has its own checks for are checked anyway, unless you check only the list. */
+function checkTag(supported) {
+  return supported ? (state.watch.only ? null : 'Checked already') : 'Resource Health only';
+}
+
+function foundRow(name, meta, glyph, rule, tag) {
+  const added = onWatchList(rule);
+  return watchRow(name, meta, glyph,
+    h('button', {
+      type: 'button',
+      class: 'row-btn',
+      disabled: added,
+      'aria-label': added ? `${name} is on the watch list` : `Add ${name} to the watch list`,
+      onClick: () => addRule(rule),
+    }, icon(added ? 'check' : 'plus', 13), added ? 'Added' : 'Add'),
+    tag);
+}
+
+function watchResults() {
+  const find = state.watchFind;
+  const q = find.text.trim();
+  if (!q) return null;
+  if (!WATCH_SEARCH_OK.test(q)) {
+    return h('p', { class: 'watch-hint' }, q.length < 2 ? 'Type at least two letters.' : 'Use letters, numbers, spaces and - _ . ( ) / only.');
+  }
+  if (find.error) return notice(find.error);
+  if (!find.result) return h('p', { class: 'watch-hint' }, loader('Searching…'), 'Searching this account…');
+  const { groups, types, resources: found } = find.result;
+  if (!groups.length && !types.length && !found.length) return h('p', { class: 'watch-hint' }, `Nothing matches “${q}” in this account.`);
+  const section = (title, rows) => (rows.length
+    ? h('div', { class: 'watch-found' }, h('h4', {}, title), h('ul', { class: 'watch-list' }, rows))
+    : null);
+  return h('div', { class: 'watch-results', 'aria-busy': find.loading ? 'true' : null },
+    section('Resource groups', groups.map((g) => foundRow(g.name, `Resource group · ${g.subscriptionName}`, 'folder', { kind: 'group', subscriptionId: g.subscriptionId, resourceGroup: g.name }, null))),
+    section('Types', types.map((t) => foundRow(capitalised(t.label), `${plural(t.count, 'resource', 'resources')} · ${t.subscriptionName}`, 'grid', { kind: 'type', subscriptionId: t.subscriptionId, resourceType: t.resourceType }, checkTag(t.supported)))),
+    section('Resources', found.map((r) => foundRow(r.name, `${capitalised(r.typeLabel)} · ${r.resourceGroup} · ${r.subscriptionName}`, 'box', { kind: 'resource', id: r.id, name: r.name, resourceType: r.resourceType }, checkTag(r.supported)))));
+}
+
+function watchView() {
+  const w = state.watch;
+  const find = state.watchFind;
+  const mode = settingsChoice({
+    name: 'watch-mode',
+    legend: 'Check',
+    style: 'toggle',
+    options: [['plus', 'Everything, Plus This List', 'grid'], ['only', 'Only This List', 'eye']],
+    current: w.only ? 'only' : 'plus',
+    onPick: (value) => saveWatch({ ...w, only: value === 'only' }),
+  });
+  mode.append(h('p', { class: 'settings-hint' }, w.only
+    ? 'Only what’s on the list is checked, and app registrations you own.'
+    : 'Every App Service, plan, SQL managed instance, Logic App, Data Factory and Key Vault you can see is checked. Add anything else here.'));
+
+  const input = h('input', {
+    id: 'watch-text',
+    type: 'search',
+    placeholder: 'Resource group, type or name…',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    maxlength: '80',
+    value: find.text,
+    onInput: (e) => onWatchText(e.target.value),
+  });
+  const rules = w.rules.map((rule) => {
+    const [name, meta, glyph] = describeRule(rule);
+    return watchRow(name, meta, glyph,
+      h('button', { type: 'button', class: 'row-btn', 'aria-label': `Remove ${name} from the watch list`, onClick: () => removeRule(rule) }, icon('close', 13), 'Remove'));
+  });
+
+  return h('main', { class: 'watch-area', 'data-key': 'view:watch' },
+    h('div', { class: 'grid-head' },
+      h('div', {},
+        h('h1', {}, 'Watch List'),
+        h('p', {}, `What Lamplighter checks in ${currentTenant()?.name ?? 'this account'}${state.checking ? ' · checking…' : ''}`))),
+    h('section', { class: 'surface watch-mode' }, mode),
+    surface('Add to the List', null,
+      h('div', { class: 'watch-search' },
+        icon('search', 14),
+        h('label', { class: 'sr-only', for: 'watch-text' }, 'Search this account by resource group, type or name'),
+        input,
+        find.loading ? loader('Searching…') : null),
+      watchResults()),
+    surface('On the List', w.rules.length ? plural(w.rules.length, 'entry', 'entries') : null,
+      w.rules.length
+        ? h('ul', { class: 'watch-list' }, rules)
+        : h('p', { class: 'watch-hint' }, w.only ? 'Nothing yet, so only app registrations you own are checked.' : 'Nothing yet. Search to add a resource group, a type or one resource.')),
+    h('p', { class: 'watch-foot' }, 'Resources of types Lamplighter has no checks for show what Azure Resource Health says, with a link to the portal. Changes are checked a moment after you make them.'));
+}
+
 // ---------- Rendering ----------
+
+/** A thin bar under the toolbar while a check runs: moving until Azure has listed the resources,
+ *  then filling as each one's check comes back. It stays in the page and fades when done. */
+function checkProgress() {
+  const on = state.checking;
+  const sure = on && state.listed && state.checkTotal > 0;
+  const percent = sure ? Math.round(((state.checkTotal - state.pending.size) / state.checkTotal) * 100) : 0;
+  return h('div', {
+    class: `check-progress${on ? ' on' : ''}${on && !sure ? ' unsure' : ''}`,
+    'data-key': 'check-progress',
+    role: on ? 'progressbar' : null,
+    'aria-label': on ? 'Checking Azure' : null,
+    'aria-valuemin': sure ? 0 : null,
+    'aria-valuemax': sure ? 100 : null,
+    'aria-valuenow': sure ? percent : null,
+    'aria-hidden': on ? null : 'true',
+  }, h('div', { class: 'check-progress-bar', style: { width: on ? (sure ? `${Math.max(4, percent)}%` : '') : '100%' } }));
+}
 
 function renderLayout() {
   // Replacing the layout would drop the dragged handle and end the drag; render when it's let go.
@@ -3395,12 +4375,15 @@ function renderLayout() {
     return;
   }
   // In Key Vaults, the toolbar search also looks inside the vaults.
-  if (state.source === 'azure') searchInput.placeholder = state.kind === 'keyVault' ? 'Search vaults, secrets, keys…' : 'Search resources…';
+  const box = document.getElementById('search');
+  if (box && state.source === 'azure') box.placeholder = state.kind === 'keyVault' ? 'Search vaults, secrets, keys…' : 'Search resources…';
   const scrollTop = (selector) => layoutEl?.querySelector(selector)?.scrollTop ?? 0;
   const gridTop = scrollTop('.grid-area');
   const detailTop = scrollTop('.detail');
+  const detailKey = layoutEl?.querySelector('.detail')?.dataset.key;
   const logsTop = scrollTop('.logs-area');
   const flowTop = scrollTop('.flow-area');
+  const watchTop = scrollTop('.watch-area');
   const focused = document.activeElement;
   const refocus = KEEP_FOCUS.includes(focused?.id)
     ? { id: focused.id, at: focused.selectionStart, end: focused.selectionEnd, top: focused.scrollTop, left: focused.scrollLeft }
@@ -3411,30 +4394,44 @@ function renderLayout() {
   const runLog = layoutEl?.querySelector('.run-log');
   const logAtEnd = !runLog || runLog.scrollTop + runLog.clientHeight >= runLog.scrollHeight - 8;
   const logTop = runLog?.scrollTop ?? 0;
+  const boxes = stillCards ? null : cardBoxes();
+  stillCards = false;
 
   let next;
   if (state.source === 'local') next = localView();
-  else if (state.view === 'logs') next = h('div', { class: 'layout' }, sidebar(), logsView());
-  else if (state.view === 'flow') next = h('div', { class: 'layout' }, sidebar(), flowView());
-  else next = h('div', { class: 'layout' }, sidebar(), gridArea(), resizable(detailPanel()));
-  if (layoutEl) layoutEl.replaceWith(next);
-  else root.append(next);
-  layoutEl = next;
+  else if (state.view === 'logs') next = h('div', { class: 'layout' }, checkProgress(), sidebar(), logsView());
+  else if (state.view === 'flow') next = h('div', { class: 'layout' }, checkProgress(), sidebar(), flowView());
+  else if (state.view === 'watch') next = h('div', { class: 'layout' }, checkProgress(), sidebar(), watchView());
+  else next = h('div', { class: 'layout' }, checkProgress(), sidebar(), gridArea(), resizable(detailPanel()));
+  if (layoutEl) {
+    layoutEl = morph(layoutEl, next);
+  } else {
+    root.append(next);
+    layoutEl = next;
+  }
+  next = layoutEl;
 
   const restore = (selector, top) => {
     const el = next.querySelector(selector);
     if (el) el.scrollTop = top;
   };
   restore('.grid-area', gridTop);
-  restore('.detail', resetDetailScroll ? 0 : detailTop);
+  // Another resource's details start at the top.
+  restore('.detail', resetDetailScroll || next.querySelector('.detail')?.dataset.key !== detailKey ? 0 : detailTop);
   restore('.logs-area', logsTop);
   restore('.flow-area', flowTop);
+  restore('.watch-area', watchTop);
   restore('.kql-editor', editorTop);
   resetDetailScroll = false;
   syncPanelHandle();
   const newLog = next.querySelector('.run-log');
   if (newLog) newLog.scrollTop = logAtEnd ? newLog.scrollHeight : logTop;
   if (keepId) document.getElementById(keepId)?.focus({ preventScroll: true });
+  // A card that moved was taken out and put back, which loses focus: give it back.
+  else if (!refocus && focused && focused !== document.activeElement && focused.isConnected && layoutEl.contains(focused)) {
+    focused.focus({ preventScroll: true });
+  }
+  animateCards(boxes);
   if (refocus) {
     const el = document.getElementById(refocus.id);
     if (el) {
@@ -3448,9 +4445,12 @@ function renderLayout() {
 
 function render() {
   const nextToolbar = renderToolbar();
-  if (toolbarEl) toolbarEl.replaceWith(nextToolbar);
-  else root.prepend(nextToolbar);
-  toolbarEl = nextToolbar;
+  if (toolbarEl) {
+    toolbarEl = morph(toolbarEl, nextToolbar);
+  } else {
+    root.prepend(nextToolbar);
+    toolbarEl = nextToolbar;
+  }
   renderLayout();
 }
 
@@ -3564,7 +4564,7 @@ function loadSeen(scope) {
  * doesn't alert again once it can be read. Returns [{ owner, issues }] to alert about: issues
  * that are new, or went from needing attention to down. The first check ever only remembers.
  */
-function newIssues(scope, things, isDown) {
+function newIssues(scope, things, isDown, { quiet = false, quietOwners = null } = {}) {
   const now = Date.now();
   const before = loadSeen(scope);
   const choice = alertChoice();
@@ -3585,14 +4585,14 @@ function newIssues(scope, things, isDown) {
         if (key.startsWith(`${owner}\n`)) active[key] = level;
       }
     }
-    const quiet = actedOnRecently(owner, now);
+    const hush = quiet || quietOwners?.has(owner) || actedOnRecently(owner, now);
     const fresh = [];
     for (const i of issues) {
       if (i.level !== 'warning' && i.level !== 'error') continue;
       const key = `${owner}\n${issueKey(i)}`;
       const was = before?.active[key];
       active[key] = i.level;
-      if (!before || choice === 'off' || quiet) continue;
+      if (!before || choice === 'off' || hush) continue;
       if (choice === 'down' && !isDown(i)) continue;
       if (was && !(was === 'warning' && i.level === 'error')) continue;
       const last = alerted[key];
@@ -3643,9 +4643,14 @@ function sendAlerts(found, describe, summaryTarget, noun) {
   }
 }
 
-function alertAzure(snapshot, tenantId) {
+/**
+ * `known`: after a watch list change, the resources shown before it; any others remember their
+ * issues without alerting. `quiet`: remember only, as after changing a limit.
+ */
+function alertAzure(snapshot, tenantId, { known = null, quiet = false } = {}) {
   const things = snapshot.resources.map((r) => ({ owner: r.id.toLowerCase(), issues: r.issues, partial: r.level === 'unknown' }));
-  const found = newIssues(`azure.${tenantId}`, things, (i) => i.level === 'error');
+  const quietOwners = known ? new Set(things.map((t) => t.owner).filter((o) => !known.has(o))) : null;
+  const found = newIssues(`azure.${tenantId}`, things, (i) => i.level === 'error', { quiet, quietOwners });
   if (!found.length) return;
   const byOwner = new Map(snapshot.resources.map((r) => [r.id.toLowerCase(), r]));
   sendAlerts(
@@ -3732,7 +4737,8 @@ function revealResource(id, summary = false) {
     state.status = 'all';
     state.kind = null;
     state.search = '';
-    searchInput.value = '';
+    const box = document.getElementById('search');
+    if (box) box.value = '';
     // Shown for now; the subscription you chose is still the one remembered.
     if (!inScope().some((r) => r.id === id)) state.subscription = null;
   }
@@ -3853,7 +4859,8 @@ function sideUpdate() {
     id: 'side-update-btn',
     type: 'button',
     class: 'side-update',
-    title: 'Open Settings at About, with Install and restart',
+    'data-tip-side': 'right',
+    title: installing ? `Updating to version ${u.version}…` : `Version ${u.version} is ready.\nOpen Settings at About, with Install and restart`,
     onClick: () => openSettings({ focusUpdate: true }),
   },
   h('span', { class: 'side-update-icon' }, installing ? h('span', { class: 'spinner small', 'aria-hidden': 'true' }) : icon('upCircle', 16)),
@@ -3967,6 +4974,23 @@ function versionLine() {
   return `Lamplighter ${info.version ?? 'unknown version'} (${isMacLook() ? 'Mac' : 'Windows'}, ${info.localEnabled ? 'Azure and Local tab' : 'Azure only'})`;
 }
 
+/** The keyboard shortcuts, in General. */
+function shortcutList() {
+  const rows = [
+    [shortcut('K'), 'Go to a resource, view or command'],
+    [`/  or  ${shortcut('F')}`, 'Search'],
+    ['← → ↑ ↓', 'Move between cards'],
+    [shortcut(','), 'Settings'],
+    ['Esc', 'Clear the search, or close a dialog'],
+  ];
+  return h('section', { class: 'settings-group', 'aria-labelledby': 'keys-title' },
+    h('h3', { id: 'keys-title', class: 'settings-heading' }, 'Keyboard'),
+    h('dl', { class: 'shortcut-list' }, rows.flatMap(([keys, what]) => [
+      h('dt', {}, keys.split('  or  ').flatMap((k, i) => (i ? [' or ', h('kbd', {}, k)] : [h('kbd', {}, k)]))),
+      h('dd', {}, what),
+    ])));
+}
+
 /**
  * A labelled group of choices, drawn as `style` "tiles" (an icon above each label, with an
  * optional caption) or a "toggle" (a segmented control). They're radio buttons underneath, so
@@ -3991,7 +5015,10 @@ let settingsDialog = null;
 
 /** Appearance, the card layout, and which version this is. Windows has no app menu with an About item. */
 /** `focusUpdate`: start on About's update part (Install and restart), as the sidebar notice does. */
-function openSettings({ focusUpdate = false } = {}) {
+/** The section Settings opened on last; the shortcut opens it there again. */
+let settingsSection = 'general';
+
+function openSettings({ focusUpdate = false, section = null } = {}) {
   if (settingsDialog) return;
   closeMenu({ restoreFocus: false });
   const opener = document.activeElement;
@@ -4010,7 +5037,7 @@ function openSettings({ focusUpdate = false } = {}) {
     type: 'button',
     class: 'secondary-btn small',
     onClick: async () => {
-      // A toast would sit behind the dialog, so the button says how it went.
+      // The button itself says how it went: it's where you're looking.
       try {
         await navigator.clipboard.writeText(versionLine());
         copy.lastChild.textContent = 'Copied';
@@ -4021,8 +5048,7 @@ function openSettings({ focusUpdate = false } = {}) {
     },
   }, icon('copy', 13), h('span', {}, 'Copy version'));
 
-  dialog.append(
-    h('h2', { id: 'settings-title' }, 'Settings'),
+  const general = [
     settingsChoice({
       name: 'set-appearance',
       legend: 'Appearance',
@@ -4043,24 +5069,76 @@ function openSettings({ focusUpdate = false } = {}) {
       onPick: (value) => {
         state.layout = value;
         remember(LAYOUT_KEY, value);
+        stillCards = true;
         renderLayout();
       },
     }),
-    alertSettings(),
     terminalSettings(),
-    h('section', { class: 'settings-group', 'aria-labelledby': 'about-title' },
-      h('h3', { id: 'about-title', class: 'settings-heading' }, 'About'),
-      h('div', { class: 'about' },
-        h('span', { class: 'brand-mark about-mark' }, icon('lighthouse', 22, 1.8)),
-        h('div', { class: 'about-lines' },
-          h('strong', {}, 'Lamplighter'),
-          h('span', { id: 'about-version' }, `Version ${info.version ?? 'unknown'}`),
-          h('span', {}, info.localEnabled ? 'Azure and the Local tab' : 'Azure only')),
-        copy,
-        h('div', { id: 'update-box', class: 'update-box', 'aria-live': 'polite' }, updateBoxContent()),
-        h('p', { class: 'about-credit' },
-          h('span', {}, 'Made by Chad Holden.'),
-          h('span', {}, 'Released under the MIT License.')))),
+    shortcutList(),
+  ];
+  const about = h('section', { class: 'settings-group', 'aria-labelledby': 'about-title' },
+    h('h3', { id: 'about-title', class: 'settings-heading' }, 'About'),
+    h('div', { class: 'about' },
+      h('span', { class: 'brand-mark about-mark' }, icon('lighthouse', 22, 1.8)),
+      h('div', { class: 'about-lines' },
+        h('strong', {}, 'Lamplighter'),
+        h('span', { id: 'about-version' }, `Version ${info.version ?? 'unknown'}`),
+        h('span', {}, info.localEnabled ? 'Azure and the Local tab' : 'Azure only')),
+      copy,
+      h('div', { id: 'update-box', class: 'update-box', 'aria-live': 'polite' }, updateBoxContent()),
+      h('p', { class: 'about-credit' },
+        h('span', {}, 'Made by Chad Holden.'),
+        h('span', {}, 'Released under the MIT License.'))));
+  const limits = limitSettings();
+  const sections = [
+    ['general', 'General', 'sliders', general],
+    ['alerts', 'Alerts', 'bell', [alertSettings()]],
+    limits ? ['limits', 'Limits', 'metrics', [limits]] : null,
+    ['about', 'About', 'lighthouse', [about]],
+  ].filter(Boolean);
+  let current = focusUpdate ? 'about' : section ?? settingsSection;
+  if (!sections.some(([id]) => id === current)) current = 'general';
+
+  const tabs = sections.map(([id, label, glyph]) => h('button', {
+    type: 'button', role: 'tab', id: `settings-tab-${id}`, class: 'settings-tab',
+    'aria-controls': `settings-panel-${id}`, 'aria-selected': String(id === current), tabindex: id === current ? '0' : '-1',
+    onClick: () => show(id),
+  }, icon(glyph, 15), label));
+  const panels = sections.map(([id, , , body]) => h('div', {
+    role: 'tabpanel', id: `settings-panel-${id}`, class: 'settings-panel', 'aria-labelledby': `settings-tab-${id}`, hidden: id !== current,
+  }, body));
+  const panelArea = h('div', { class: 'settings-panels' }, panels);
+  function show(id, focusTab = false) {
+    current = id;
+    settingsSection = id;
+    tabs.forEach((t, i) => {
+      const on = sections[i][0] === id;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      if (on && focusTab) t.focus();
+    });
+    panels.forEach((p, i) => { p.hidden = sections[i][0] !== id; });
+    panelArea.scrollTop = 0;
+  }
+  const tablist = h('div', {
+    role: 'tablist', class: 'settings-tabs', 'aria-orientation': 'vertical', 'aria-label': 'Settings sections',
+    onKeydown: (e) => {
+      const i = sections.findIndex(([id]) => id === current);
+      let to = null;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') to = (i + 1) % sections.length;
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') to = (i - 1 + sections.length) % sections.length;
+      else if (e.key === 'Home') to = 0;
+      else if (e.key === 'End') to = sections.length - 1;
+      if (to == null) return;
+      e.preventDefault();
+      show(sections[to][0], true);
+    },
+  }, tabs);
+
+  dialog.append(
+    h('div', { class: 'settings-layout' },
+      h('nav', { class: 'settings-nav' }, h('h2', { id: 'settings-title' }, 'Settings'), tablist),
+      panelArea),
     h('div', { class: 'confirm-actions' }, h('button', { type: 'button', class: 'secondary-btn', onClick: finish }, 'Close')),
   );
   dialog.addEventListener('cancel', (e) => {
@@ -4071,7 +5149,7 @@ function openSettings({ focusUpdate = false } = {}) {
   settingsDialog = dialog;
   dialog.showModal();
   const updateStart = focusUpdate ? (dialog.querySelector('#update-install') ?? dialog.querySelector('#update-check')) : null;
-  (updateStart ?? dialog.querySelector('input:checked'))?.focus();
+  (updateStart ?? dialog.querySelector(`#settings-panel-${current} input:checked`) ?? dialog.querySelector(`#settings-panel-${current} input`) ?? dialog.querySelector('[role="tab"][aria-selected="true"]'))?.focus();
   updateStart?.scrollIntoView({ block: 'nearest' });
   // A version the background check found is still current: installing checks again anyway.
   if (!['available', 'installing', 'off'].includes(updateState?.status)) checkForUpdate();
@@ -4127,6 +5205,327 @@ function setUpLook(info) {
   document.body.append(lookSwitch(look));
 }
 
+
+// ---------- Quick jump (⌘K) ----------
+// One box to go anywhere: a resource or server by name, a view, an account or a subscription, or
+// a command. Letters only have to come in order ("tapi" finds Tuition API); runs of letters and
+// the starts of words count for more.
+
+const shortcut = (key) => (isMacLook() ? `⌘${key}` : `Ctrl+${key}`);
+const WORD_START = /[\s\-_.·/(]/;
+
+/** { score, hits } when every letter of `query` is in `text` in order (higher is better), else null. */
+function fuzzy(text, query) {
+  const t = text.toLowerCase();
+  const q = query.toLowerCase().replace(/\s+/g, ' ');
+  if (!q) return { score: 0, hits: [] };
+  const at = t.indexOf(q);
+  if (at >= 0) {
+    const start = at === 0 || WORD_START.test(t[at - 1]);
+    return { score: 1000 + (start ? 300 : 0) - at * 3 - (t.length - q.length), hits: Array.from({ length: q.length }, (_, i) => at + i) };
+  }
+  const hits = [];
+  let score = 0;
+  let from = 0;
+  let run = 0;
+  for (const ch of q) {
+    if (ch === ' ') continue;
+    const found = t.indexOf(ch, from);
+    if (found < 0) return null;
+    run = found === from && hits.length ? run + 1 : 0;
+    const start = found === 0 || WORD_START.test(t[found - 1]);
+    score += 10 + run * 10 + (start ? 20 : 0) - Math.min(found - from, 12);
+    hits.push(found);
+    from = found + 1;
+  }
+  score -= t.length * 0.3;
+  // Letters scattered across the whole name aren't a match anyone meant.
+  return score >= hits.length * 8 ? { score, hits } : null;
+}
+
+/** The label with the matched letters marked. */
+function marked(text, hits) {
+  if (!hits?.length) return text;
+  const set = new Set(hits);
+  const parts = [];
+  let plain = '';
+  let bold = '';
+  for (let i = 0; i < text.length; i++) {
+    if (set.has(i)) {
+      if (plain) parts.push(plain);
+      plain = '';
+      bold += text[i];
+    } else {
+      if (bold) parts.push(h('mark', {}, bold));
+      bold = '';
+      plain += text[i];
+    }
+  }
+  if (plain) parts.push(plain);
+  if (bold) parts.push(h('mark', {}, bold));
+  return parts;
+}
+
+/** Shows the Azure tab (if the Local one is up) and does `fn` there. */
+function onAzure(fn) {
+  const switching = state.source !== 'azure';
+  state.source = 'azure';
+  fn();
+  if (switching) render();
+}
+
+function showServer(alias) {
+  state.source = 'local';
+  local.status = 'all';
+  local.group = null;
+  state.search = '';
+  local.selected = alias;
+  render();
+}
+
+/** Everything the box can go to. `kind` is shown at the end of the row. */
+function paletteItems() {
+  const items = [];
+  const add = (kind, label, glyph, run, extra = {}) => items.push({ kind, label, glyph, run, ...extra });
+  const all = inScope();
+  if (state.tenantId) {
+    for (const [id, label] of STATUSES) {
+      const n = id === 'all' ? all.length : all.filter((r) => r.level === id).length;
+      add('View', label, id === 'all' ? icon('grid', 15) : dot(id), () => onAzure(() => {
+        state.view = 'resources';
+        state.status = id;
+        state.kind = null;
+        selectionInView();
+        renderLayout();
+      }), { count: state.snapshot ? n : null });
+    }
+    for (const [id, label] of KINDS.filter(([k]) => all.some((r) => r.kind === k))) {
+      add('Type', label, kindIcon(id, 15), () => onAzure(() => {
+        state.view = 'resources';
+        state.status = 'all';
+        state.kind = id;
+        selectionInView();
+        renderLayout();
+      }), { count: all.filter((r) => r.kind === id).length });
+    }
+    add('View', 'Watch List', icon('eye', 15), () => onAzure(() => openWatch()), { words: 'add resources groups types' });
+    if (state.snapshot?.logSources?.length) add('View', 'Log Search', icon('logs', 15), () => onAzure(() => openLogs()), { words: 'application insights kql' });
+  }
+  if (localShown()) add('View', 'Local servers', icon('server', 15), () => { state.source = 'local'; render(); }, { words: 'ssh' });
+  add('Command', 'Check All', icon('stethoscope', 15), () => {
+    if (state.source === 'local') checkAllServers();
+    else runCheck({ fresh: true });
+  }, { words: 'refresh reload' });
+  add('Command', 'Settings', icon('settings', 15), () => openSettings(), { key: shortcut(','), words: 'preferences alerts limits' });
+  add('Command', 'Limits', icon('sliders', 15), () => openSettings({ section: 'limits' }), { words: 'thresholds cpu memory' });
+  for (const [id, label] of APPEARANCES) {
+    add('Appearance', `Appearance: ${label}`, icon(APPEARANCE_GLYPH[id], 15), () => {
+      remember(APPEARANCE_KEY, id);
+      applyAppearance(id);
+      render();
+    }, { words: id === 'dark' ? 'theme night' : 'theme', current: savedAppearance() === id });
+  }
+  if (state.tenants.length > 1) {
+    for (const t of state.tenants) {
+      add('Account', t.name, icon('cloud', 15), () => { if (t.id !== state.tenantId) chooseTenant(t.id); }, { words: t.account ?? '', current: t.id === state.tenantId });
+    }
+  }
+  if (hasManySubscriptions()) {
+    add('Subscription', 'All subscriptions', icon('layers', 15), () => onAzure(() => chooseSubscription(null)), { current: !chosenSubscription() });
+    for (const g of subscriptionGroups()) {
+      add('Subscription', g.id === TENANT_WIDE ? 'Tenant-wide (app registrations)' : g.name, icon('layers', 15),
+        () => onAzure(() => chooseSubscription(g.id)), { current: chosenSubscription() === g.id, count: g.items.length });
+    }
+  }
+  for (const r of sorted(resources())) {
+    const nickname = nicknameFor(r.id);
+    add(r.typeLabel || 'Resource', nameOf(r), kindIcon(r.kind, 15), () => revealResource(r.id), {
+      level: r.level,
+      resource: true,
+      sub: r.resourceGroup,
+      words: [nickname ? r.name : '', r.resourceGroup, r.typeLabel, r.address ?? ''].join(' '),
+    });
+  }
+  if (localShown()) {
+    for (const srv of sortedServers()) {
+      add('Server', srv.alias, icon('server', 15), () => showServer(srv.alias), { level: serverLevel(srv.alias), resource: true, sub: srv.group ?? srv.address ?? '', words: [srv.summary, srv.group, srv.address].filter(Boolean).join(' ') });
+    }
+  }
+  return items;
+}
+
+const PALETTE_LIMIT = 60;
+
+/** With nothing typed: where to go, then whatever needs attention. With text: the best matches. */
+function paletteResults(items, query) {
+  const q = query.trim();
+  if (!q) {
+    const places = items.filter((i) => i.kind === 'View' || i.kind === 'Command');
+    const attention = items.filter((i) => i.resource && (i.level === 'error' || i.level === 'warning'));
+    return [...places, ...attention].slice(0, PALETTE_LIMIT).map((item) => ({ item, hits: [] }));
+  }
+  const found = [];
+  for (const item of items) {
+    const onLabel = fuzzy(item.label, q);
+    // The rest (resource group, type, Azure name) only by whole words typed: "rg-sample", "vault".
+    const words = item.words?.toLowerCase();
+    const onWords = words && q.toLowerCase().split(/\s+/).every((w) => words.includes(w)) ? 400 : null;
+    const score = Math.max(onLabel?.score ?? -Infinity, onWords ?? -Infinity);
+    if (score === -Infinity) continue;
+    // Resources and servers come first among matches as good as each other.
+    found.push({ item, hits: onLabel?.hits ?? [], score: score + (item.resource ? 5 : 0) });
+  }
+  return found.sort((a, b) => b.score - a.score).slice(0, PALETTE_LIMIT);
+}
+
+let paletteEl = null;
+
+/** Closes it and takes it out of the page straight away (the close event can come late in a hidden window). */
+function closePalette() {
+  if (!paletteEl) return;
+  const dialog = paletteEl;
+  paletteEl = null;
+  dialog.close();
+  dialog.remove();
+}
+
+function openPalette() {
+  if (paletteEl) {
+    paletteEl.querySelector('input')?.focus();
+    return;
+  }
+  closeMenu({ restoreFocus: false });
+  const items = paletteItems();
+  let shown = [];
+  let active = 0;
+  const input = h('input', {
+    id: 'palette-input', type: 'text', role: 'combobox', autocomplete: 'off', spellcheck: 'false',
+    'aria-expanded': 'true', 'aria-controls': 'palette-list', 'aria-autocomplete': 'list',
+    'aria-label': 'Go to', placeholder: 'Go to a resource, view or command…',
+  });
+  const list = h('ul', { id: 'palette-list', class: 'palette-list', role: 'listbox', 'aria-label': 'Results' });
+  const dialog = h('dialog', { class: 'palette', 'aria-label': 'Quick jump' },
+    h('div', { class: 'palette-field' }, icon('search', 16), input, h('kbd', {}, 'esc')),
+    list,
+    h('p', { class: 'palette-foot' },
+      h('span', {}, h('kbd', {}, '↑'), h('kbd', {}, '↓'), ' to move'),
+      h('span', {}, h('kbd', {}, isMacLook() ? 'return' : 'Enter'), ' to go'),
+      h('span', {}, h('kbd', {}, shortcut('K')), ' opens this anywhere')));
+  paletteEl = dialog;
+
+  const sync = () => {
+    list.querySelectorAll('[role="option"]').forEach((li, i) => li.setAttribute('aria-selected', String(i === active)));
+    if (shown.length) {
+      input.setAttribute('aria-activedescendant', `palette-opt-${active}`);
+      list.querySelector(`#palette-opt-${active}`)?.scrollIntoView({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  };
+  const choose = (i) => {
+    const pick = shown[i]?.item;
+    if (!pick) return;
+    closePalette();
+    pick.run();
+    // On to the card it showed, so the arrow keys carry on from there.
+    if (pick.resource) document.querySelector('.card.selected .name-btn')?.focus({ preventScroll: true });
+  };
+  const row = ({ item, hits }, i) => h('li', {
+    id: `palette-opt-${i}`, role: 'option', class: 'palette-item', 'aria-selected': 'false',
+    onClick: () => choose(i),
+    onPointermove: () => {
+      if (active !== i) {
+        active = i;
+        sync();
+      }
+    },
+  },
+  h('span', { class: 'palette-glyph' }, item.glyph),
+  h('span', { class: 'palette-label' }, h('span', { class: 'palette-name' }, marked(item.label, hits)), item.sub ? h('span', { class: 'palette-sub' }, item.sub) : null),
+  item.level && item.level !== 'ok' && item.level !== 'unknown' ? dot(item.level) : null,
+  item.current ? h('span', { class: 'palette-current' }, icon('check', 13)) : null,
+  item.count != null ? h('span', { class: 'palette-count' }, String(item.count)) : null,
+  item.key ? h('kbd', {}, item.key) : null,
+  h('span', { class: 'palette-kind' }, item.kind));
+  const draw = () => {
+    shown = paletteResults(items, input.value);
+    active = Math.min(active, Math.max(0, shown.length - 1));
+    list.replaceChildren(...(shown.length
+      ? shown.map(row)
+      : [h('li', { class: 'palette-none', role: 'presentation' }, `Nothing matches “${input.value.trim()}”.`)]));
+    sync();
+  };
+
+  input.addEventListener('input', () => {
+    active = 0;
+    draw();
+  });
+  input.addEventListener('keydown', (e) => {
+    const n = shown.length;
+    if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) active = n ? (active + 1) % n : 0;
+    else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) active = n ? (active - 1 + n) % n : 0;
+    else if (e.key === 'PageDown') active = Math.min(n - 1, active + 8);
+    else if (e.key === 'PageUp') active = Math.max(0, active - 8);
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      choose(active);
+      return;
+    } else return;
+    e.preventDefault();
+    sync();
+  });
+  // A click on the dimmed window around it closes it.
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) closePalette();
+  });
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closePalette();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  input.focus();
+  draw();
+}
+
+/** Typing in a field (or a dialog being open) means the single-key shortcuts are letters. */
+function typingSomewhere(e) {
+  const t = e.target;
+  return t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t?.isContentEditable;
+}
+
+function onGlobalKey(e) {
+  const mod = isMacLook() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  const key = e.key.toLowerCase();
+  // ⌘, on a Mac and Ctrl+, on Windows, as in most apps.
+  if (mod && !e.altKey && !e.shiftKey && key === ',') {
+    e.preventDefault();
+    openSettings();
+    return;
+  }
+  if (mod && !e.altKey && !e.shiftKey && key === 'k') {
+    e.preventDefault();
+    if (paletteEl) closePalette();
+    else if (!document.querySelector('dialog[open]')) openPalette();
+    return;
+  }
+  if (document.querySelector('dialog[open]')) return;
+  const search = () => {
+    const box = document.getElementById('search');
+    if (!box) return false;
+    box.focus();
+    box.select();
+    return true;
+  };
+  if (mod && !e.altKey && !e.shiftKey && key === 'f') {
+    if (search()) e.preventDefault();
+    return;
+  }
+  if (e.key === '/' && !mod && !e.altKey && !typingSomewhere(e)) {
+    if (search()) e.preventDefault();
+  }
+}
+
 async function start() {
   try {
     state.info = await api.appInfo();
@@ -4134,24 +5533,22 @@ async function start() {
     console.error(e);
   }
   setUpLook(state.info);
+  setUpTips();
   try {
     state.nicknames = await api.nicknames();
   } catch (e) {
     console.error(e);
   }
+  api.onCheckProgress(onCheckProgress);
+  api.limits().then((l) => { state.limits = l; }).catch((e) => console.error(e));
+  api.typeNames().then((n) => { state.typeNames = n ?? {}; }).catch((e) => console.error(e));
   render();
   api.onOpenSettings(() => openSettings());
   api.onAlertOpen((target) => openFromAlert(target)).catch((e) => console.error(e));
   api.onUpdateAvailable((found) => updateFound(found));
-  // ⌘, on a Mac and Ctrl+, on Windows, as in most apps.
-  document.addEventListener('keydown', (e) => {
-    if (e.key === ',' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-      e.preventDefault();
-      openSettings();
-    }
-  });
+  document.addEventListener('keydown', onGlobalKey);
   api.onCheckNow(() => {
-    runCheck();
+    runCheck({ fresh: true });
     if (localShown()) checkAllServers();
   });
   setInterval(() => {
@@ -4181,7 +5578,14 @@ async function start() {
     const label = document.getElementById('checked-label');
     if (label) label.textContent = checkedLabel();
   }, 60 * 1000);
-  await loadTenants();
+  // Last time's accounts and cards at once; the fresh account list and the check start together
+  // (Rust shares one az account list between them).
+  if (await showCached()) {
+    runCheck();
+    await loadTenants({ check: false });
+  } else {
+    await loadTenants();
+  }
 }
 
 start();

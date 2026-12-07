@@ -5,6 +5,7 @@
 //! secret values, and never calls "get secret". Secret names are shown in the window but are
 //! not written to the log.
 
+use crate::limits::DayBand;
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::Value;
@@ -164,14 +165,14 @@ fn read_vault_page(page: &Value, base: &str, what: &'static str, scan: &mut Vaul
 }
 
 /// Adds a vault's expiry findings to its card (built from Resource Health beforehand).
-pub fn apply_vault(res: &mut Resource, scan: &Result<VaultScan, AzError>, now: DateTime<Utc>) {
-    res.links = vec![Link::Secrets, Link::Portal];
+pub fn apply_vault(res: &mut Resource, scan: &Result<VaultScan, AzError>, now: DateTime<Utc>, days: DayBand) {
+    res.links = vec![Link::Secrets, Link::Portal, Link::Diagnose];
     match scan {
         Ok(scan) => {
             let mut all = scan.all.clone();
             all.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.kind.cmp(b.kind)));
             res.vault_items = Some(all);
-            let report = checks::expiries(&scan.items, now, false, &format!("In {}.", res.name));
+            let report = checks::expiries(&scan.items, now, false, &format!("In {}.", res.name), days);
             let total = scan.items.len() + scan.undated;
             apply_report(res, report, total, scan.undated, "items", now);
         }
@@ -291,12 +292,13 @@ pub async fn owned_apps(graph: &Arm) -> Result<Vec<AppRegistration>, AzError> {
     Ok(apps)
 }
 
-pub fn app_resource(app: &AppRegistration, now: DateTime<Utc>) -> Resource {
+pub fn app_resource(app: &AppRegistration, now: DateTime<Utc>, days: DayBand) -> Resource {
     let report = checks::expiries(
         &app.credentials,
         now,
         true,
         "There’s no newer one on this app registration yet. Add one, and update whatever signs in with it.",
+        days,
     );
     let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
     let mut parts = Vec::new();
@@ -310,7 +312,7 @@ pub fn app_resource(app: &AppRegistration, now: DateTime<Utc>) -> Resource {
         id: format!("/applications/{}", app.app_id),
         name: app.name.clone(),
         kind: ResourceKind::AppRegistration,
-        type_label: ResourceKind::AppRegistration.label(),
+        type_label: ResourceKind::AppRegistration.label().to_string(),
         subtitle: format!("App Registration · {}", parts.join(", ")),
         address: None,
         subscription_id: String::new(),
@@ -522,7 +524,7 @@ mod tests {
             secrets: 1,
             certificates: 0,
         };
-        let r = app_resource(&app, now);
+        let r = app_resource(&app, now, crate::limits::Limits::default().expiry);
         assert_eq!(r.level, Level::Warning);
         assert_eq!(r.status_text, "Client secret “prod” expires in 13 days");
         assert_eq!(r.stats[1].value, "13 Dec 2026");
