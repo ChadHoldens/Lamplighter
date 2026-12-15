@@ -83,6 +83,8 @@ The certificate's expiry date is on developer.apple.com. Before then, make a new
 4. The **Release** workflow (`.github/workflows/release.yml`) checks that the tag matches all three versions and that the changelog has notes for it (`.github/scripts/update-notes.mjs`), then builds the Mac (Apple silicon) `.dmg` and the Windows setup `.exe`, both with the Local tab, and signs the update files. It uploads them, their `.sig` files and `latest.json` to a draft release called "Lamplighter 0.2.0". Its last step checks that `latest.json` has both platforms and the notes. If that fails, re-run the failed build job.
 5. Open the draft under **Releases**, try the installers if you like, edit the notes, and **Publish release**. Installed copies offer it at their next check. Editing the release page's notes doesn't change the ones in `latest.json`.
 
+**Publish only once both builds are on the draft.** The repository has immutable releases turned on, so a published release can't take more files: a build re-run after publishing fails with "Cannot upload assets to an immutable release". If one platform's build can't finish, for example when GitHub has no Mac runner free, keep re-running it and leave the draft unpublished. Releasing without it means a new version number for the missing platform, as 0.4.2 was for 0.4.1's Mac build.
+
 With the Mac signing secrets set, the Mac app is signed and notarised, and the build fails if it isn't. The Windows installer isn't code-signed yet, so first installs still meet SmartScreen's "Run anyway". Updates don't, and they don't need code signing. `release.yml` has a commented-out place for Windows signing with Azure Trusted Signing.
 
 ## CI
