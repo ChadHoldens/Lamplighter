@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **App settings:** the dialog said "Couldn’t read these settings." on every tab, whatever your access. Azure turned down the request because it had no `Content-Length` (HTTP 411 Length Required). **Restart**, **Stop** and **Start** send theirs the same way, so they get the same fix.
+
 ## 0.4.2 (2026-12-15)
 
 The same as 0.4.1, now with a Mac build, which 0.4.1's release couldn't take. On Windows, 0.4.1 already has all of this.
