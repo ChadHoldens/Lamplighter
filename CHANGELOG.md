@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-15)
 
 - **App settings:** an app with deployment slots has **App Settings…** under its slots, opening a dialog with a tab for production and each slot. Each lists the app's settings and connection strings by name, marks Key Vault and App Configuration references with the vault or store they name, and marks slot settings. **Compare** shows them side by side and picks out names a slot is missing or gets from another kind of source. Values aren't shown: Azure sends them with the names, and Lamplighter drops them before they reach the window. Needs **Website Contributor** on the app. See [App settings](docs/GUIDE.md#app-settings).
 
