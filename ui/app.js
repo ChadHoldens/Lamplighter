@@ -1344,10 +1344,14 @@ function checkedLabel() {
 
 /** In-app Log Search for one app. */
 function logsButton(r, className, label) {
+  // No role: Azure links the app to this resource, but its telemetry there goes by another name.
+  const source = state.snapshot?.logSources?.find((s) => s.id === r.logs.sourceId);
   return h('button', {
     type: 'button',
     class: className,
-    title: `Search ${r.logs.role}’s logs in Application Insights`,
+    title: r.logs.role
+      ? `Search ${r.logs.role}’s logs in Application Insights`
+      : `Search every app’s logs in ${source ? source.name : 'the Application Insights resource'}, which Azure links ${nameOf(r)} to`,
     onClick: (e) => {
       e.stopPropagation();
       openLogs({ sourceId: r.logs.sourceId, role: r.logs.role });

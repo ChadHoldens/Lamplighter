@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::client::{Arm, AzError};
-use crate::model::Level;
+use crate::model::{Level, LogLink, LogSource};
 
 const API: &str = "https://api.applicationinsights.io/v1/apps";
 pub const MAX_ROWS: usize = 200;
@@ -284,9 +284,66 @@ pub fn role_for_site<'a>(roles: &'a [String], site: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// Which readable Application Insights resource a site's Search Logs opens, and on which app:
+/// 1. one whose telemetry from the last 7 days carries the site's name (see `role_for_site`);
+/// 2. the one Azure links the site to, in its `hidden-link: /app-insights-resource-id` tag (set
+///    when Application Insights is turned on in the portal), on All apps (an empty role), since
+///    the site's telemetry doesn't go by its name there;
+/// 3. one with the same name as the site, on the site's name.
+pub fn link_for_site(sources: &[LogSource], site: &str, linked_id: Option<&str>) -> Option<LogLink> {
+    let readable = || sources.iter().filter(|s| s.readable);
+    let link = |s: &LogSource, role: &str| LogLink { source_id: s.id.clone(), role: role.to_string() };
+    readable()
+        .find_map(|s| role_for_site(&s.roles, site).map(|role| link(s, role)))
+        .or_else(|| {
+            let linked = linked_id.map(str::trim).filter(|id| !id.is_empty())?;
+            readable().find(|s| s.id.eq_ignore_ascii_case(linked)).map(|s| link(s, ""))
+        })
+        .or_else(|| readable().find(|s| s.name.eq_ignore_ascii_case(site)).map(|s| link(s, site)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source(name: &str, roles: &[&str], readable: bool) -> LogSource {
+        LogSource {
+            id: format!("/subscriptions/s/resourceGroups/rg/providers/microsoft.insights/components/{name}"),
+            name: name.into(),
+            resource_group: "rg".into(),
+            subscription_id: "s".into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            readable,
+            note: None,
+            app_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn links_a_site_by_its_telemetry_then_azure_s_tag_then_its_name() {
+        let shared = source("appi-shared", &["Tuition API", "grant-api-worker"], true);
+        let named = source("docstore", &[], true);
+        let locked = source("appi-locked", &["payments"], false);
+        let sources = [shared.clone(), named.clone(), locked.clone()];
+        let tag = |s: &LogSource| s.id.to_uppercase();
+
+        // Its name in the telemetry wins, even over the tag.
+        let l = link_for_site(&sources, "grant-api", Some(&tag(&named))).unwrap();
+        assert_eq!((l.source_id.as_str(), l.role.as_str()), (shared.id.as_str(), "grant-api-worker"));
+        // The tag, matched without regard to case, opens on All apps.
+        let l = link_for_site(&sources, "tuition-api", Some(&format!(" {} ", tag(&shared)))).unwrap();
+        assert_eq!((l.source_id.as_str(), l.role.as_str()), (shared.id.as_str(), ""));
+        // The tag beats a resource that only shares the name.
+        let l = link_for_site(&sources, "docstore", Some(&tag(&shared))).unwrap();
+        assert_eq!(l.source_id, shared.id);
+        // No tag: the same name, on the site's name.
+        let l = link_for_site(&sources, "DocStore", None).unwrap();
+        assert_eq!((l.source_id.as_str(), l.role.as_str()), (named.id.as_str(), "DocStore"));
+        // A tag naming a resource that can't be read, or isn't there, falls through.
+        assert!(link_for_site(&sources, "payments", Some(&locked.id)).is_none());
+        assert_eq!(link_for_site(&sources, "docstore", Some("/subscriptions/x/gone")).unwrap().source_id, named.id);
+        assert!(link_for_site(&sources, "other", Some("")).is_none());
+    }
 
     fn q() -> LogQuery {
         LogQuery { range: "24h".into(), ..Default::default() }

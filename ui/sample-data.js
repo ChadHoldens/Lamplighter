@@ -31,7 +31,7 @@ export const SAMPLE_TENANTS = [
 const SUB = '11111111-0000-0000-0000-000000000001';
 const APPI = `/subscriptions/${SUB}/resourceGroups/rg-sample/providers/microsoft.insights/components/appi-sample-prod`;
 const LOG_SOURCES = [
-  { id: APPI, name: 'appi-sample-prod', resourceGroup: 'rg-sample', subscriptionId: SUB, roles: ['payment-api', 'SampleQueue (Production)', 'student-sample-hub', 'tuition-api'], readable: true, note: null },
+  { id: APPI, name: 'appi-sample-prod', resourceGroup: 'rg-sample', subscriptionId: SUB, roles: ['Grant Sample (Worker)', 'payment-api', 'SampleQueue (Production)', 'student-sample-hub', 'tuition-api'], readable: true, note: null },
   {
     id: `/subscriptions/${SUB}/resourceGroups/rg-sample/providers/microsoft.insights/components/appi-sample-restricted`,
     name: 'appi-sample-restricted',
@@ -92,7 +92,8 @@ function resource(name, kind, fields) {
     expiries: [],
     expirySummary: null,
     note: null,
-    logs: site && ['payment-api', 'tuition-api', 'student-sample-hub'].includes(name) ? { sourceId: APPI, role: name } : null,
+    // grant-sample-api is linked by Azure's tag, but its telemetry goes by another name: All apps.
+    logs: !site ? null : ['payment-api', 'tuition-api', 'student-sample-hub'].includes(name) ? { sourceId: APPI, role: name } : name === 'grant-sample-api' ? { sourceId: APPI, role: '' } : null,
     ...fields,
   };
 }

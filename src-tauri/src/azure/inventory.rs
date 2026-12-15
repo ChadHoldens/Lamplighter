@@ -39,7 +39,8 @@ const RESOURCE_QUERY: &str = r#"resources
     expirationDate = tostring(properties.expirationDate),
     subjectName = tostring(properties.subjectName),
     vCores = toint(properties.vCores),
-    storageSizeInGB = toint(properties.storageSizeInGB)
+    storageSizeInGB = toint(properties.storageSizeInGB),
+    appInsightsId = tostring(tags['hidden-link: /app-insights-resource-id'])
 | order by name asc"#;
 
 const HEALTH_QUERY: &str = r#"healthresources
@@ -96,6 +97,10 @@ struct Row {
     v_cores: Option<i64>,
     #[serde(rename = "storageSizeInGB")]
     storage_size_gb: Option<i64>,
+    /// The Application Insights resource Azure links a site to, from its
+    /// `hidden-link: /app-insights-resource-id` tag. No other tag is read: the ones beside it
+    /// carry the instrumentation key and connection string.
+    app_insights_id: Option<String>,
 }
 
 /// Accepts true/false, 1/0 or "true"/"false"; anything else counts as unknown.
@@ -583,20 +588,17 @@ pub fn build(raw: &Raw, limits: &LimitSet) -> Snapshot {
         }
     }
 
-    // Each app links to the Application Insights resource whose telemetry carries its name.
-    let log_sources = &raw.log_sources;
+    // Each app links to the Application Insights resource whose telemetry carries its name, or
+    // failing that the one Azure's tag links it to (see logs::link_for_site).
+    let linked: HashMap<String, &str> = raw
+        .rows
+        .iter()
+        .filter(|r| r.resource_type == "microsoft.web/sites")
+        .filter_map(|r| Some((r.id.to_lowercase(), text(&r.app_insights_id)?)))
+        .collect();
     for res in resources.iter_mut().filter(|r| r.id.to_lowercase().contains("/providers/microsoft.web/sites/")) {
-        let by_role = log_sources
-            .iter()
-            .filter(|s| s.readable)
-            .find_map(|s| super::logs::role_for_site(&s.roles, &res.name).map(|role| LogLink { source_id: s.id.clone(), role: role.to_string() }));
-        let by_name = || {
-            log_sources
-                .iter()
-                .find(|s| s.readable && s.name.eq_ignore_ascii_case(&res.name))
-                .map(|s| LogLink { source_id: s.id.clone(), role: res.name.clone() })
-        };
-        res.logs = by_role.or_else(by_name);
+        let tag = linked.get(&res.id.to_lowercase()).copied();
+        res.logs = super::logs::link_for_site(&raw.log_sources, &res.name, tag);
     }
 
     // Certificates no app uses get a quiet card of their own, as a clean-up list.
@@ -1147,6 +1149,16 @@ fn capitalise_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_the_app_insights_link_tag() {
+        // The tags beside it hold the instrumentation key and connection string.
+        assert_eq!(RESOURCE_QUERY.matches("tags[").count(), 1);
+        assert!(RESOURCE_QUERY.contains("tags['hidden-link: /app-insights-resource-id']"));
+        assert!(!RESOURCE_QUERY.contains("instrumentation") && !RESOURCE_QUERY.contains("conn-string") && !RESOURCE_QUERY.contains("project tags"));
+        let row: Row = serde_json::from_value(serde_json::json!({ "id": "x", "appInsightsId": " /subscriptions/s/components/a " })).unwrap();
+        assert_eq!(text(&row.app_insights_id), Some("/subscriptions/s/components/a"));
+    }
 
     #[test]
     fn counts_only_live_ssl_bindings() {

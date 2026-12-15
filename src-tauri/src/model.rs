@@ -225,7 +225,8 @@ pub struct Resource {
     pub expiry_summary: Option<String>,
     /// Something Lamplighter couldn't read for this resource, in plain words.
     pub note: Option<String>,
-    /// Where this app's logs are, if its name shows up in an Application Insights resource.
+    /// Where this app's logs are: the Application Insights resource its name shows up in, or the
+    /// one Azure's tag links it to (see azure::logs::link_for_site).
     pub logs: Option<LogLink>,
     /// A Key Vault's secrets, keys and certificates (names and dates only), when the vault could be listed.
     #[serde(skip_serializing_if = "Option::is_none")]
