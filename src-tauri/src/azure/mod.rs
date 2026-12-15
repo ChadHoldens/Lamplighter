@@ -2,6 +2,7 @@
 //! and turning what comes back into cards.
 
 pub mod actions;
+pub mod appsettings;
 pub mod auth;
 pub mod checks;
 pub mod client;

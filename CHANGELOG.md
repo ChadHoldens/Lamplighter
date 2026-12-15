@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (2026-12-15)
+
+- **App settings:** an app with deployment slots has **App Settings…** under its slots, opening a dialog with a tab for production and each slot. Each lists the app's settings and connection strings by name, marks Key Vault and App Configuration references with the vault or store they name, and marks slot settings. **Compare** shows them side by side and picks out names a slot is missing or gets from another kind of source. Values aren't shown: Azure sends them with the names, and Lamplighter drops them before they reach the window. Needs **Website Contributor** on the app. See [App settings](docs/GUIDE.md#app-settings).
+
 ## 0.3.0 (2026-12-06)
 
 - **Watch list:** **Watch List** under Tools chooses what Lamplighter checks in each account. Search by resource group, type or name, and add any of them. Types Lamplighter has no checks for get an **Other Resources** card with Azure Resource Health. **Only This List** checks just what's on it. Thanks to [u/NinjaFragrant7710](https://www.reddit.com/user/NinjaFragrant7710/) for the idea. See [Watch list](docs/GUIDE.md#watch-list).

@@ -176,8 +176,8 @@ Every resource but certificates and app registrations has a **Diagnose** button 
 ## Your access, nobody else's
 
 - **Your own sign-in.** You see only what Azure lets your account read. Lamplighter has no login of its own and stores no credentials: it asks the Azure CLI for a short-lived token and keeps it in memory.
-- **Reader is enough** for every check. Key Vault dates also need a data-plane role such as **Key Vault Reader**, which can't see secret values. Restart, Stop and Start need **Website Contributor** on the app.
-- **Secrets are never read.** Key Vault and Microsoft Graph are only asked for lists, which carry names and dates but no values.
+- **Reader is enough** for every check. Key Vault dates also need a data-plane role such as **Key Vault Reader**, which can't see secret values. Restart, Stop and Start, and an app's **App Settings**, need **Website Contributor** on the app.
+- **Secrets are never read.** Key Vault and Microsoft Graph are only asked for lists, which carry names and dates but no values. Azure sends app setting values along with their names, and Lamplighter drops them before anything reaches the window, the log or the disk.
 - **What you find stays with you.** Log text and search results stay in the window and aren't saved. Your own names, watch lists and limits are kept only on your computer, and so is the last check of each account, for a quick start (without Key Vault item names).
 
 More in the [guide](docs/GUIDE.md#who-sees-what).

@@ -1,6 +1,6 @@
 // The bridge to the Rust side. Opened outside the app (npm run preview), it serves
 // made-up sample data instead, so the design can be checked in a plain browser.
-import { SAMPLE_TENANTS, sampleSnapshot, sampleFind, DEFAULT_LIMITS, SAMPLE_TYPE_NAMES, sampleLogs, sampleKql, sampleKqlStarter, sampleFlow, sampleIdentity, SAMPLE_SERVERS, sampleServerHealth, SAMPLE_ACTION_LINES, SAMPLE_ACTION_RESULTS, sampleActivity } from './sample-data.js';
+import { SAMPLE_TENANTS, sampleSnapshot, sampleFind, DEFAULT_LIMITS, SAMPLE_TYPE_NAMES, sampleLogs, sampleKql, sampleKqlStarter, sampleFlow, sampleIdentity, sampleAppSettings, SAMPLE_SERVERS, sampleServerHealth, SAMPLE_ACTION_LINES, SAMPLE_ACTION_RESULTS, sampleActivity } from './sample-data.js';
 
 const tauri = window.__TAURI__;
 export const isApp = Boolean(tauri?.core?.invoke);
@@ -199,6 +199,16 @@ export async function appIdentity(tenantId, siteId, chosen = null, refresh = fal
   if (isApp) return call('app_identity', { tenantId, siteId, chosen, refresh });
   await pause(500);
   return sampleIdentity(siteId, chosen);
+}
+
+/**
+ * An app's app settings and connection strings, for production and each deployment slot the last
+ * check listed: names, where each value comes from, and slot settings. Never values.
+ */
+export async function appSettings(tenantId, site) {
+  if (isApp) return call('app_settings', { tenantId, siteId: site.id });
+  await pause(previewSlow ? 1500 : 500);
+  return sampleAppSettings(site.id, site.targets, new URLSearchParams(location.search).get('settings'));
 }
 
 /** Opens one Key Vault secret, key or certificate in the Azure portal (only items the last check listed). */

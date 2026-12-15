@@ -1051,3 +1051,70 @@ export function sampleIdentity(siteId, chosen = null) {
   const base = pick.appId === SAMPLE_TUITION_API.appId ? SAMPLE_TUITION_API : { ...SAMPLE_TUITION_API, name: pick.name, offers: SAMPLE_TUITION_API.offers.slice(0, 1).map((o) => ({ ...o, permission: 'payments.read', label: 'Read payments' })) };
   return { ...found, directoryApps: [{ ...base, appId: pick.appId, name: pick.name, matchedBy: 'You chose it' }] };
 }
+
+// ---------- App settings, by name (the Rust side never sends values) ----------
+
+const plain = (name, sticky = false) => ({ name, kind: 'plain', sticky });
+const vaultRef = (name, store, key, sticky = false) => ({ name, kind: 'keyVault', store, key, sticky });
+const configRef = (name, store, key) => ({ name, kind: 'appConfig', store, key, sticky: false });
+const conn = (setting, dbType) => ({ ...setting, dbType });
+
+const TUITION_SETTINGS = [
+  plain('APPLICATIONINSIGHTS_CONNECTION_STRING'),
+  plain('ASPNETCORE_ENVIRONMENT', true),
+  plain('AzureAd__ClientId'),
+  vaultRef('AzureAd__ClientSecret', 'kv-sample-prod', 'tuition-api-client-secret'),
+  configRef('FeatureManagement__Checkout', 'appcs-sample', 'Checkout:Enabled'),
+  vaultRef('Payments__WebhookSecret', 'kv-sample-prod', 'sample-payments-webhook'),
+  plain('SLOT_NAME', true),
+  plain('Storage__AccountName'),
+  plain('WEBSITE_RUN_FROM_PACKAGE'),
+  plain('WEBSITE_TIME_ZONE'),
+];
+const TUITION_STRINGS = [conn(plain('Redis'), 'RedisCache'), conn(vaultRef('TuitionDb', 'kv-sample-prod', 'tuition-db'), 'SQLAzure')];
+
+const SAMPLE_APP_SETTINGS = {
+  'tuition-api': {
+    production: { settings: TUITION_SETTINGS, connectionStrings: TUITION_STRINGS },
+    dev: {
+      settings: [
+        ...TUITION_SETTINGS.filter((s) => s.name !== 'Payments__WebhookSecret' && s.name !== 'AzureAd__ClientSecret'),
+        vaultRef('AzureAd__ClientSecret', 'kv-sample-dev', 'tuition-api-client-secret'),
+        plain('Logging__LogLevel__Default'),
+      ],
+      connectionStrings: [conn(plain('Redis'), 'RedisCache'), conn(plain('TuitionDb'), 'SQLAzure')],
+    },
+    staging: {
+      settings: TUITION_SETTINGS
+        .filter((s) => s.name !== 'FeatureManagement__Checkout')
+        .map((s) => (s.name === 'Payments__WebhookSecret' ? plain(s.name) : s)),
+      connectionStrings: TUITION_STRINGS,
+    },
+  },
+};
+
+const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+
+/**
+ * One app's settings, as `app_settings` returns them. In the preview's address, ?settings=denied
+ * makes one slot unreadable, and ?settings=forbidden makes the whole read refused.
+ */
+export function sampleAppSettings(siteId, targets = [], mode = null) {
+  if (mode === 'forbidden') {
+    throw { code: 'settingsForbidden', message: 'Your account can’t list this app’s settings. Website Contributor on the app or its resource group is enough. Reader isn’t, because Azure sends the values with the names.', correlationId: 'a1b2c3d4' };
+  }
+  const name = siteId.split('/').pop();
+  const known = SAMPLE_APP_SETTINGS[name] ?? {};
+  const fallback = { settings: [plain('APPLICATIONINSIGHTS_CONNECTION_STRING'), plain('WEBSITE_RUN_FROM_PACKAGE')], connectionStrings: [] };
+  const slots = [{ id: siteId, slot: null }, ...targets.filter((t) => t.slot).map((t) => ({ id: t.id, slot: t.slot }))];
+  return {
+    stickyKnown: true,
+    slots: slots.map(({ id, slot }) => {
+      if (mode === 'denied' && slot === 'dev') {
+        return { id, slot, settings: null, connectionStrings: null, note: 'Your account can’t list these settings. Website Contributor on the app or its resource group is enough.' };
+      }
+      const found = known[slot ?? 'production'] ?? fallback;
+      return { id, slot, settings: [...found.settings].sort(byName), connectionStrings: [...found.connectionStrings].sort(byName), note: null };
+    }),
+  };
+}

@@ -2,7 +2,7 @@
 
 Everything Lamplighter does, in detail. For an overview, see the [README](../README.md); for what changed in each version, the [changelog](../CHANGELOG.md).
 
-**Contents:** [Who sees what](#who-sees-what) · [Restart, stop and start](#restart-stop-and-start) · [Log Search](#log-search) · [KQL](#kql) · [Find a request by ID](#find-a-request-by-id-request-flow) · [Local tab](#local-tab-ssh-servers) · [Subscriptions](#subscriptions) · [Grid or card list](#grid-or-card-list) · [Key Vault items](#key-vault-items) · [Identity and permissions](#identity-and-permissions-app-services-and-function-apps) · [Your own names](#your-own-names) · [Watch list](#watch-list) · [Limits](#limits) · [Quick start-up](#quick-start-up) · [Diagnose and solve problems](#diagnose-and-solve-problems) · [Keyboard](#keyboard) · [Alerts](#alerts) · [Settings and version](#settings-and-version) · [Looks](#looks-mac-and-windows-light-and-dark) · [Running it](#running-it) · [Windows](#windows) · [What it checks](#what-it-checks) · [Code layout](#code-layout) · [Next](#next)
+**Contents:** [Who sees what](#who-sees-what) · [Restart, stop and start](#restart-stop-and-start) · [App settings](#app-settings) · [Log Search](#log-search) · [KQL](#kql) · [Find a request by ID](#find-a-request-by-id-request-flow) · [Local tab](#local-tab-ssh-servers) · [Subscriptions](#subscriptions) · [Grid or card list](#grid-or-card-list) · [Key Vault items](#key-vault-items) · [Identity and permissions](#identity-and-permissions-app-services-and-function-apps) · [Your own names](#your-own-names) · [Watch list](#watch-list) · [Limits](#limits) · [Quick start-up](#quick-start-up) · [Diagnose and solve problems](#diagnose-and-solve-problems) · [Keyboard](#keyboard) · [Alerts](#alerts) · [Settings and version](#settings-and-version) · [Looks](#looks-mac-and-windows-light-and-dark) · [Running it](#running-it) · [Windows](#windows) · [What it checks](#what-it-checks) · [Code layout](#code-layout) · [Next](#next)
 
 ## Who sees what
 
@@ -16,7 +16,7 @@ Access comes from each person's own credentials, never from the app:
 | **Watch list, limits and the last check** | Also kept only in that folder: your watch lists (`watch.json`), your limits (`limits.json`), and the last check of each account with the account list (`cache/`), so the window can show them the moment it opens. See [Quick start-up](#quick-start-up). |
 | **Builds** | The published builds on GitHub Releases, Mac and Windows, have the Local tab, and so does a build made with `--features local` (`npm run build:full`). Either way the tab only shows once `hosts.conf` exists, so someone without one sees only Azure. `npm run build` makes an Azure-only app with no SSH code in it. |
 
-**Azure permissions:** Reader on a subscription is enough for every check, metrics included. Key Vault expiry dates also need a data-plane role on each vault; **Key Vault Reader** is enough, and it can't see secret values. Where that's missing, or a vault's firewall blocks the computer, the vault's card says so and the rest of the check carries on. Restart, Stop and Start need **Website Contributor** (or Contributor) on the app or its resource group; without it, Azure refuses and Lamplighter says so.
+**Azure permissions:** Reader on a subscription is enough for every check, metrics included. Key Vault expiry dates also need a data-plane role on each vault; **Key Vault Reader** is enough, and it can't see secret values. Where that's missing, or a vault's firewall blocks the computer, the vault's card says so and the rest of the check carries on. Restart, Stop and Start need **Website Contributor** (or Contributor) on the app or its resource group; without it, Azure refuses and Lamplighter says so. So does an app's **App Settings**, because Azure only lists settings with their values.
 
 ## Restart, stop and start
 
@@ -24,6 +24,16 @@ Access comes from each person's own credentials, never from the app:
 - **Asks first:** Restart and Stop open a dialog with Cancel focused; Start doesn't, since it only brings something back.
 - **Afterwards:** Azure answers as soon as it accepts the request. The row shows "Restarting…", and Lamplighter checks everything again 15 seconds later.
 - **Guard rails:** the Rust side accepts only a site or slot id that the last check listed, never a URL or anything else the page sends. Each request and its result is written to the local log.
+
+## App settings
+
+An app with deployment slots has **App Settings…** under its slots. It opens a dialog with a tab for production and each slot, and a **Compare** tab, read when it opens with your own access. **Refresh** reads them again.
+
+- **Each slot's tab:** its application settings and connection strings, by name. A **Key Vault** or **App Config** tag marks a value that's a reference, with the vault and secret (or store and key) it names, so you can check that a slot points at the right vault. Connection strings show their type (SQL Database, Redis and so on). **Slot setting** marks a name that stays with its slot when slots are swapped.
+- **Compare:** every name, with what production and each slot have for it: a plain value, a reference (and which vault or store), or **Missing**. A name differs when a slot lacks it or gets it from another kind of source; **Only names that differ** is on when any do. Names match exactly, as they do on Linux. Values aren't read, so two plain values with the same name may still differ.
+- **Filter by name** narrows every tab, Compare included. Esc clears it, then closes the dialog. The arrow keys move between tabs.
+- **Access:** Azure lists setting names only with their values, so this needs **Website Contributor** (or Contributor) on the app or its resource group. Reader can't list them. A slot your account can't read says so, shows **Not read** in Compare, and doesn't count towards the differences.
+- **Privacy:** Lamplighter drops each value in Rust as soon as it has checked whether it's a reference. Values never reach the window, the log or the disk, and nothing from the dialog is saved. Only counts go into Lamplighter's log, never names. Only apps and slots the last check listed can be read.
 
 ## Log Search
 
@@ -299,7 +309,7 @@ The checks for each kind of resource are listed in the [README](../README.md#wha
 
 Flex Consumption Function Apps don't publish HTTP metrics, so their cards show "—" for errors and response time.
 
-**Secrets are never read.** Key Vault and Graph are only asked for *lists*, which carry names and dates but no values; Lamplighter never calls "get secret", and a client secret's hint is dropped as soon as it's parsed. Names appear in the window but aren't written to the log.
+**Secrets are never read.** Key Vault and Graph are only asked for *lists*, which carry names and dates but no values; Lamplighter never calls "get secret", and a client secret's hint is dropped as soon as it's parsed. App settings are the one list Azure sends with values: each is dropped in Rust once it's been checked for a Key Vault or App Configuration reference (see [App settings](#app-settings)). Names appear in the window but aren't written to the log.
 
 One **Check All** runs, mostly at the same time:
 
@@ -326,6 +336,7 @@ src-tauri/src/
   azure/logs.rs       Application Insights search: query built from choices, results parsed by column
   azure/flow.rs       find a request by correlation ID and build its flow (exception, timeline, waterfall)
   azure/identity.rs   an app's sign-in, managed identities, Azure roles and API permissions
+  azure/appsettings.rs an app's and its slots' setting names, references and slot settings (values dropped)
   azure/directory.rs  B2C directories: which registration is an app's API, what it offers and to whom
   nicknames.rs        your own display names, saved on this computer
   limits.rs           your limits: defaults and per-resource, checked and saved on this computer

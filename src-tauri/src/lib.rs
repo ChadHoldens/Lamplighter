@@ -37,9 +37,10 @@ type VaultItemMap = std::collections::HashMap<(String, String), String>;
 #[derive(Default)]
 struct KnownVaultItems(tokio::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, VaultItemMap>>>);
 
-/// Per tenant: its subscriptions (id, name) and the sites (lower-cased ids) the last check listed.
-/// Identity and permission reads are refused for any other site.
-type TenantApps = (Vec<(String, String)>, std::collections::HashSet<String>);
+/// Per tenant: its subscriptions (id, name) and the sites (lower-cased ids) the last check listed,
+/// each with its deployment slots (id, slot name). Identity, permission and settings reads are
+/// refused for any other site or slot.
+type TenantApps = (Vec<(String, String)>, std::collections::HashMap<String, Vec<(String, String)>>);
 #[derive(Default)]
 struct KnownApps(tokio::sync::Mutex<std::collections::HashMap<String, TenantApps>>);
 
@@ -194,6 +195,15 @@ fn actionable(resources: &[model::Resource]) -> Vec<String> {
         .collect()
 }
 
+/// Sites (lower-cased ids) and each one's deployment slots (id, slot name), from any list of cards.
+fn listed_sites(resources: &[model::Resource]) -> std::collections::HashMap<String, Vec<(String, String)>> {
+    resources
+        .iter()
+        .filter(|r| r.address.is_some())
+        .map(|r| (r.id.to_lowercase(), r.targets.iter().filter_map(|t| Some((t.id.clone(), t.slot.clone()?))).collect()))
+        .collect()
+}
+
 /// What later commands are allowed to act on, from a finished check.
 async fn remember(
     tenant_id: &str,
@@ -218,7 +228,7 @@ async fn remember(
         })
         .collect();
     known_vaults.0.lock().await.insert(tenant_id.to_string(), vault_items);
-    let sites = s.resources.iter().filter(|r| r.address.is_some()).map(|r| r.id.to_lowercase()).collect();
+    let sites = listed_sites(&s.resources);
     known_apps.0.lock().await.insert(tenant_id.to_string(), (subscriptions.to_vec(), sites));
 }
 
@@ -281,7 +291,7 @@ async fn azure_check(
                 azure::inventory::Progress::Listed { resources, pending, apps_later } => {
                     // Restart and identity reads work from here on, before the slower reads finish.
                     known.replace(&tenant.id, actionable(resources)).await;
-                    let sites = resources.iter().filter(|r| r.address.is_some()).map(|r| r.id.to_lowercase()).collect();
+                    let sites = listed_sites(resources);
                     known_apps.0.lock().await.insert(tenant.id.clone(), (subscriptions.clone(), sites));
                     ("listed", resources.clone(), pending.as_slice(), *apps_later)
                 }
@@ -725,7 +735,7 @@ async fn app_identity(
         .lock()
         .await
         .get(&tenant_id)
-        .filter(|(_, sites)| sites.contains(&site_id.to_lowercase()))
+        .filter(|(_, sites)| sites.contains_key(&site_id.to_lowercase()))
         .map(|(subs, _)| subs.clone())
         .ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "app_identity: not a site from the last check"))?;
     let arm = Arm::new(tokens.token(&tenant_id, Audience::Arm).await?).map_err(AppError::from_az)?;
@@ -749,6 +759,46 @@ async fn app_identity(
         found.directory_apps.iter().map(|a| a.offers.len()).sum::<usize>(),
         found.directory_apps.iter().flat_map(|a| &a.offers).map(|o| o.granted_to.len()).sum::<usize>(),
         found.notes.len() + found.directory_notes.len()
+    );
+    Ok(found)
+}
+
+/// One app's app settings and connection strings, for production and each deployment slot, by
+/// name only: Azure sends the values too, and azure::appsettings drops them before anything comes
+/// back here. Only for sites the last check listed, and only the slots it listed for them. Only
+/// counts go into the log, never names.
+#[tauri::command]
+async fn app_settings(
+    tenant_id: String,
+    site_id: String,
+    tokens: State<'_, TokenCache>,
+    known_apps: State<'_, KnownApps>,
+) -> Result<azure::appsettings::AppSettings, AppError> {
+    let slots = known_apps
+        .0
+        .lock()
+        .await
+        .get(&tenant_id)
+        .and_then(|(_, sites)| sites.get(&site_id.to_lowercase()).cloned())
+        .filter(|_| azure::actions::is_site_id(&site_id))
+        .ok_or_else(|| AppError::new(ErrorKind::InvalidRequest, "app_settings: not a site from the last check"))?;
+    let arm = Arm::new(tokens.token(&tenant_id, Audience::Arm).await?).map_err(AppError::from_az)?;
+    let started = std::time::Instant::now();
+    let found = azure::appsettings::read(&arm, &site_id, &slots).await;
+    if found.slots.iter().all(|s| s.forbidden) {
+        return Err(AppError::new(ErrorKind::SettingsForbidden, "app_settings: listing settings was refused (HTTP 403)"));
+    }
+    let count = |pick: fn(&azure::appsettings::SlotSettings) -> Option<&Vec<azure::appsettings::Setting>>| {
+        found.slots.iter().filter_map(pick).map(Vec::len).sum::<usize>()
+    };
+    eprintln!(
+        "[lamplighter] app settings read in {:.1}s: {} slot(s), {} settings, {} connection strings, slot settings {}, {} note(s)",
+        started.elapsed().as_secs_f64(),
+        found.slots.len(),
+        count(|s| s.settings.as_ref()),
+        count(|s| s.connection_strings.as_ref()),
+        if found.sticky_known { "read" } else { "unread" },
+        found.slots.iter().filter(|s| s.note.is_some()).count()
     );
     Ok(found)
 }
@@ -892,6 +942,7 @@ macro_rules! handlers {
             open_link,
             open_vault_item,
             app_identity,
+            app_settings,
             set_attention,
             show_alert,
             take_alert_target,
