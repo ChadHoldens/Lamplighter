@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Search Logs for more apps:** an app whose telemetry doesn't go by its own name now links to the Application Insights resource Azure tagged it with when Application Insights was turned on in the portal. **Search Logs**, and the **Logs** button on its card, open Log Search on that resource with **All apps**, instead of the portal's Log Stream. See [Log Search](docs/GUIDE.md#log-search).
+
 ## 0.4.0 (2026-12-15)
 
 - **App settings:** an app with deployment slots has **App Settings…** under its slots, opening a dialog with a tab for production and each slot. Each lists the app's settings and connection strings by name, marks Key Vault and App Configuration references with the vault or store they name, and marks slot settings. **Compare** shows them side by side and picks out names a slot is missing or gets from another kind of source. Values aren't shown: Azure sends them with the names, and Lamplighter drops them before they reach the window. Needs **Website Contributor** on the app. See [App settings](docs/GUIDE.md#app-settings).
