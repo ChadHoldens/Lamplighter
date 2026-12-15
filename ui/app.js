@@ -1823,7 +1823,293 @@ function targetsSurface(r) {
   const slots = r.targets.filter((t) => t.slot).length;
   const apps = r.targets.length - slots;
   const aside = plan ? `${plural(apps, 'app', 'apps')}${slots ? `, ${plural(slots, 'slot', 'slots')}` : ''}` : plural(slots, 'slot', 'slots');
-  return surface(plan ? 'Apps on this plan' : 'Deployment slots', aside, h('ul', { class: 'targets' }, rows));
+  // An app's settings are read with the person's own access, once this session has checked the account.
+  const settings = plan ? null : h('div', { class: 'surface-actions' },
+    h('button', {
+      type: 'button',
+      class: 'secondary-btn small',
+      disabled: state.fromCache,
+      title: state.fromCache ? 'Available once Lamplighter has checked this account again' : 'Setting names in production and each slot, side by side',
+      onClick: () => openAppSettings(r),
+    }, icon('rows', 13), 'App Settings…'));
+  return surface(plan ? 'Apps on this plan' : 'Deployment slots', aside, h('ul', { class: 'targets' }, rows), settings);
+}
+
+// ---------- App settings, by name ----------
+
+/** Where a setting's value comes from. The Rust side sends names and this, never values. */
+const SETTING_SOURCE = {
+  plain: ['Value', 'Value'],
+  keyVault: ['Key Vault reference', 'Key Vault'],
+  appConfig: ['App Configuration reference', 'App Config'],
+};
+const DB_TYPE = {
+  SQLAzure: 'SQL Database', SQLServer: 'SQL Server', MySql: 'MySQL', PostgreSQL: 'PostgreSQL', RedisCache: 'Redis',
+  DocDb: 'Cosmos DB', ServiceBus: 'Service Bus', EventHub: 'Event Hubs', NotificationHub: 'Notification Hubs', ApiHub: 'API Hub', Custom: 'Custom',
+};
+const SETTING_GROUPS = [['settings', 'Application settings', 'No application settings.'], ['connectionStrings', 'Connection strings', 'No connection strings.']];
+
+let appSettingsDialog = null;
+
+/** "Production", or the slot's own name. */
+const slotTitle = (slot) => slot.slot ?? 'Production';
+
+/** "kv-sample-prod / tuition-db": the vault and secret, or store and key, a reference names. */
+const referenceText = (x) => (x.store && x.key ? `${x.store} / ${x.key}` : null);
+
+function settingRow(x, group, q) {
+  const [long, short] = SETTING_SOURCE[x.kind] ?? SETTING_SOURCE.plain;
+  const where = referenceText(x);
+  return h('li', { class: 'setting-row' },
+    h('span', { class: 'mono setting-name' }, highlighted(x.name, q)),
+    h('span', { class: 'setting-meta' },
+      x.kind === 'plain' ? null : h('span', { class: `tag-pill source ${x.kind}`, title: where ? null : long }, short),
+      where ? h('span', { class: 'mono setting-ref', title: `${long}: ${where}` }, where) : null,
+      group === 'connectionStrings' && x.dbType ? h('span', { class: 'setting-type' }, DB_TYPE[x.dbType] ?? x.dbType) : null,
+      x.sticky ? h('span', { class: 'tag-pill quiet', title: 'Stays with its slot when slots are swapped' }, 'Slot setting') : null));
+}
+
+/** One slot's settings and connection strings, filtered by name. */
+function slotPanel(slot, q) {
+  const groups = SETTING_GROUPS.map(([key, title, none]) => {
+    const list = slot[key];
+    if (!list) return null;
+    const hits = q ? list.filter((x) => x.name.toLowerCase().includes(q)) : list;
+    return h('section', { class: 'setting-group' },
+      h('h3', { class: 'settings-heading' }, title, h('span', { class: 'setting-count' }, q ? `${hits.length} of ${list.length}` : String(list.length))),
+      hits.length
+        ? h('ul', { class: 'setting-list', 'aria-label': `${title}, ${slotTitle(slot)}` }, hits.map((x) => settingRow(x, key, q)))
+        : h('p', { class: 'id-empty' }, list.length ? `No names match “${q}”.` : none));
+  });
+  return [slot.note ? notice({ message: slot.note, ref: null }) : null, groups];
+}
+
+/**
+ * Every name any readable slot has, with what each slot has for it: the setting, 'missing', or
+ * 'unread'. A name differs when a slot that could be read lacks it, or gets it from another kind
+ * of source. Names match exactly, as they do on Linux.
+ */
+function compareRows(slots, key) {
+  const names = [...new Set(slots.flatMap((sl) => (sl[key] ?? []).map((x) => x.name)))]
+    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
+  return names.map((name) => {
+    const cells = slots.map((sl) => (sl[key] ? sl[key].find((x) => x.name === name) ?? 'missing' : 'unread'));
+    const found = cells.filter((c) => typeof c === 'object');
+    const differs = cells.includes('missing') || new Set(found.map((c) => c.kind)).size > 1;
+    return { name, cells, differs, sticky: found.some((c) => c.sticky) };
+  });
+}
+
+function compareCell(c) {
+  if (c === 'missing') return h('td', { class: 'compare-missing' }, 'Missing');
+  if (c === 'unread') return h('td', { class: 'compare-unread' }, 'Not read');
+  const [long, short] = SETTING_SOURCE[c.kind] ?? SETTING_SOURCE.plain;
+  const where = referenceText(c);
+  return h('td', { class: `compare-${c.kind}` },
+    h('span', { title: where ? `${long}: ${where}` : null }, short),
+    c.store ? h('span', { class: 'mono compare-store' }, c.store) : null);
+}
+
+/** Production and every slot side by side: which names each has, and where each value comes from. */
+function comparePanel(data, q, view, redraw) {
+  const groups = SETTING_GROUPS.map(([key, title]) => [title, compareRows(data.slots, key)]);
+  const all = groups.flatMap(([, rows]) => rows);
+  const differing = all.filter((row) => row.differs).length;
+  const onlyDiff = view.onlyDiff && differing > 0;
+  const keep = (row) => (!onlyDiff || row.differs) && (!q || row.name.toLowerCase().includes(q));
+  const shown = groups.map(([title, rows]) => [title, rows.filter(keep)]).filter(([, rows]) => rows.length);
+  const columns = data.slots.length + 1;
+  const toggle = differing
+    ? h('label', { class: 'compare-toggle' },
+        h('input', {
+          type: 'checkbox',
+          id: 'app-settings-only-diff',
+          checked: view.onlyDiff,
+          onChange: (e) => {
+            view.onlyDiff = e.target.checked;
+            redraw('#app-settings-only-diff');
+          },
+        }),
+        'Only names that differ')
+    : null;
+  const summary = differing
+    ? h('p', { class: 'compare-summary' }, `${differing} of ${plural(all.length, 'name differs', 'names differ')} between slots.`)
+    : h('p', { class: 'all-clear compare-summary' }, icon('check', 15, 2.6), 'Every slot has the same names, from the same kinds of source.');
+  const table = shown.length
+    ? h('div', { class: 'compare-scroll' },
+        h('table', { class: 'compare-table' },
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Name'), data.slots.map((sl) => h('th', { scope: 'col' }, slotTitle(sl))))),
+          h('tbody', {}, shown.map(([title, rows]) => [
+            h('tr', { class: 'compare-group' }, h('th', { scope: 'colgroup', colspan: String(columns) }, title)),
+            rows.map((row) => h('tr', { class: row.differs ? 'differs' : null },
+              h('th', { scope: 'row' },
+                h('span', { class: 'mono' }, highlighted(row.name, q)),
+                row.sticky ? h('span', { class: 'tag-pill quiet', title: 'Stays with its slot when slots are swapped' }, 'Slot setting') : null),
+              row.cells.map(compareCell))),
+          ]))))
+    : h('p', { class: 'id-empty' }, q ? `No names match “${q}”.` : 'No settings to compare.');
+  return [
+    h('div', { class: 'compare-head' }, summary, toggle),
+    table,
+    h('p', { class: 'expiry-summary' }, 'Values aren’t read, so this compares names and where each value comes from. Two plain values with the same name may still differ.'),
+  ];
+}
+
+/**
+ * An app's app settings and connection strings in a dialog: a tab for production and each slot,
+ * and Compare to see them side by side. Names only; read when it opens, with your own access.
+ */
+function openAppSettings(r) {
+  if (appSettingsDialog) return;
+  const opener = document.activeElement;
+  const tenantId = state.tenantId;
+  const label = nameOf(r);
+  const slotCount = r.targets.filter((t) => t.slot).length;
+  const view = { data: null, error: null, tab: 0, q: '', onlyDiff: true };
+  const dialog = h('dialog', { class: 'confirm app-settings', 'aria-labelledby': 'app-settings-title', 'aria-describedby': 'app-settings-hint' });
+  const finish = () => {
+    dialog.close();
+    dialog.remove();
+    appSettingsDialog = null;
+    if (opener && opener !== document.body && opener.isConnected) opener.focus();
+  };
+
+  const filterInput = h('input', {
+    id: 'app-settings-filter',
+    type: 'search',
+    placeholder: 'Filter by name…',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    onInput: (e) => {
+      view.q = e.target.value;
+      drawPanel();
+    },
+    onKeydown: (e) => {
+      // Esc clears the filter first; the next one closes the dialog.
+      if (e.key === 'Escape' && e.target.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.target.value = '';
+        view.q = '';
+        drawPanel();
+      }
+    },
+  });
+  const tabSlot = h('div', { class: 'app-settings-tabs-slot' });
+  const toolbar = h('div', { class: 'app-settings-toolbar', hidden: true },
+    tabSlot,
+    h('div', { class: 'search item-filter app-settings-filter' },
+      icon('search', 14),
+      h('label', { class: 'sr-only', for: 'app-settings-filter' }, `Filter ${label}’s settings by name`),
+      filterInput));
+  const panelSlot = h('div', { class: 'app-settings-panels' });
+  const refresh = h('button', { type: 'button', class: 'secondary-btn', onClick: () => load() }, 'Refresh');
+  const close = h('button', { type: 'button', class: 'secondary-btn', onClick: () => finish() }, 'Close');
+
+  const tabs = () => [
+    ...view.data.slots.map((sl) => ({ id: `slot-${slotTitle(sl).toLowerCase().replace(/[^a-z0-9-]/g, '-')}`, label: slotTitle(sl), slot: sl })),
+    ...(view.data.slots.length > 1 ? [{ id: 'compare', label: 'Compare' }] : []),
+  ];
+
+  function drawTabs(focusTab = false) {
+    const list = tabs();
+    const differing = view.data.slots.length > 1
+      ? SETTING_GROUPS.flatMap(([key]) => compareRows(view.data.slots, key)).filter((row) => row.differs).length
+      : 0;
+    const buttons = list.map((t, i) => {
+      const count = t.slot ? SETTING_GROUPS.reduce((n, [key]) => n + (t.slot[key]?.length ?? 0), 0) : differing;
+      const badge = t.slot
+        ? (t.slot.note ? h('span', { class: 'tab-badge warning', 'aria-label': 'couldn’t all be read' }, '!') : h('span', { class: 'tab-badge' }, String(count)))
+        : (differing ? h('span', { class: 'tab-badge warning', 'aria-label': `${differing} differ` }, String(differing)) : null);
+      return h('button', {
+        type: 'button', role: 'tab', id: `app-settings-tab-${t.id}`, class: 'app-settings-tab',
+        'aria-controls': 'app-settings-panel', 'aria-selected': String(i === view.tab), tabindex: i === view.tab ? '0' : '-1',
+        onClick: () => show(i),
+      }, t.label, badge);
+    });
+    tabSlot.replaceChildren(h('div', {
+      role: 'tablist', class: 'app-settings-tabs', 'aria-label': 'Production and deployment slots',
+      onKeydown: (e) => {
+        let to = null;
+        if (e.key === 'ArrowRight') to = (view.tab + 1) % list.length;
+        else if (e.key === 'ArrowLeft') to = (view.tab - 1 + list.length) % list.length;
+        else if (e.key === 'Home') to = 0;
+        else if (e.key === 'End') to = list.length - 1;
+        if (to == null) return;
+        e.preventDefault();
+        show(to, true);
+      },
+    }, buttons));
+    if (focusTab) buttons[view.tab]?.focus();
+  }
+
+  /** `focus`: a control inside the panel to give focus back to once it's drawn again. */
+  function drawPanel(focus = null) {
+    if (view.error) {
+      panelSlot.replaceChildren(notice(view.error));
+      return;
+    }
+    if (!view.data) {
+      const what = slotCount ? `production and ${plural(slotCount, 'slot', 'slots')}` : 'production';
+      panelSlot.replaceChildren(h('p', { class: 'all-clear', role: 'status' }, h('span', { class: 'spinner small', 'aria-hidden': 'true' }), `Reading settings for ${what}…`));
+      return;
+    }
+    const t = tabs()[view.tab];
+    const q = view.q.trim().toLowerCase();
+    panelSlot.replaceChildren(h('div', {
+      role: 'tabpanel', id: 'app-settings-panel', class: 'app-settings-panel', 'aria-labelledby': `app-settings-tab-${t.id}`,
+    }, t.slot ? slotPanel(t.slot, q) : comparePanel(view.data, q, view, drawPanel)));
+    if (focus) panelSlot.querySelector(focus)?.focus();
+  }
+
+  function show(i, focusTab = false) {
+    view.tab = i;
+    drawTabs(focusTab);
+    drawPanel();
+    panelSlot.scrollTop = 0;
+  }
+
+  function load() {
+    view.error = null;
+    view.data = null;
+    toolbar.hidden = true;
+    refresh.disabled = true;
+    drawPanel();
+    api.appSettings(tenantId, r)
+      .then((data) => {
+        view.data = data;
+        view.tab = Math.min(view.tab, tabs().length - 1);
+        toolbar.hidden = false;
+        // Focus moves to the tabs once they're there, unless you've already moved it yourself.
+        drawTabs(document.activeElement === close && appSettingsDialog === dialog);
+      })
+      .catch((e) => {
+        view.error = asError(e);
+      })
+      .finally(() => {
+        if (appSettingsDialog !== dialog) return;
+        refresh.disabled = false;
+        drawPanel();
+      });
+  }
+
+  dialog.append(
+    h('div', { class: 'app-settings-head' },
+      h('h2', { id: 'app-settings-title' }, `App settings · ${label}`),
+      h('p', { id: 'app-settings-hint', class: 'settings-hint' }, 'Names only. Azure sends the values too, and Lamplighter drops them before they reach this window.')),
+    toolbar,
+    panelSlot,
+    h('div', { class: 'confirm-actions' }, refresh, close),
+  );
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    finish();
+  });
+  document.body.append(dialog);
+  appSettingsDialog = dialog;
+  dialog.showModal();
+  close.focus();
+  load();
 }
 
 function detailPanel() {
