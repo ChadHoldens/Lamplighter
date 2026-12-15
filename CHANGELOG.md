@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 (2026-12-15)
 
 - **App settings:** the dialog said "Couldn’t read these settings." on every tab, whatever your access. Azure turned down the request because it had no `Content-Length` (HTTP 411 Length Required). **Restart**, **Stop** and **Start** send theirs the same way, so they get the same fix.
 
