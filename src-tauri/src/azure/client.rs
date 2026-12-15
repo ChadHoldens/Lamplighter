@@ -119,9 +119,16 @@ impl Arm {
         self.send(self.http.get(format!("{ARM}{path}"))).await
     }
 
-    /// POST with an empty body to a path under management.azure.com (restart, stop, start).
+    /// POST with an empty body to a path under management.azure.com (restart, stop, start, and
+    /// listing an app's settings).
     pub async fn post_empty(&self, path: &str) -> Result<Value, AzError> {
-        self.send(self.http.post(format!("{ARM}{path}")).body(Vec::<u8>::new())).await
+        self.send(self.empty_post(path)).await
+    }
+
+    /// Over HTTP/1.1 an empty body goes out with no Content-Length at all, and Azure refuses a
+    /// POST without one (HTTP 411 Length Required), so it's set by hand.
+    fn empty_post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.http.post(format!("{ARM}{path}")).header(reqwest::header::CONTENT_LENGTH, 0)
     }
 
     /// POST JSON to an absolute URL. Same rule as `get_url`: callers fix the host.
@@ -216,6 +223,13 @@ pub fn parse_metrics(v: &Value) -> Vec<Series> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_post_says_its_length() {
+        let arm = Arm::new("not-a-token".into()).unwrap();
+        let req = arm.empty_post("/subscriptions/s/x/list?api-version=1").build().unwrap();
+        assert_eq!(req.headers()[reqwest::header::CONTENT_LENGTH], "0");
+    }
 
     #[test]
     fn parses_metric_series_and_summarises_them() {
